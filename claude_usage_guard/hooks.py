@@ -1,0 +1,151 @@
+"""Claude Code 훅 처리.
+
+- session-start : 세션 시작 때 현재 사용량을 Claude에게 알려 줍니다.
+- post-tool     : 도구를 쓴 뒤, 단계가 올라갔을 때만 한 번 지시를 끼워 넣습니다.
+- pre-tool      : 중단 단계면 도구 실행을 막습니다 (hard_stop 설정 시).
+
+원칙: 훅에서 오류가 나도 Claude Code 작업을 방해하지 않도록 항상 조용히 통과합니다.
+stdout에는 Claude Code가 읽을 JSON 하나만 씁니다.
+"""
+
+from __future__ import annotations
+
+import json
+import sys
+import time
+
+from . import config, paths, usage
+from .fsutil import atomic_write_json, read_json
+from .logutil import get_logger
+
+STALE_SECONDS = 30 * 60
+
+INSTRUCTIONS = {
+    "warn": (
+        "무거운 작업을 줄이세요. 동시에 띄우는 하위 에이전트 수를 줄이고, 큰 파일 전체 읽기와 "
+        "불필요한 재시도를 피하고, 새로 큰 작업을 시작하기 전에 사용자에게 확인하세요."
+    ),
+    "wrapup": (
+        "새 작업은 시작하지 말고 지금 단계만 마무리하세요. 1) 코드를 동작하는 상태로 정리 "
+        "2) 사용자가 허용한 경우 변경 사항 커밋 3) 진행 상황과 다음 할 일을 메모(예: HANDOFF.md)로 남기기 "
+        "4) 사용자에게 짧게 보고하고 멈추기."
+    ),
+    "stop": (
+        "곧 도구 실행이 막힙니다. 더 이상 작업하지 말고 지금까지 한 일과 남은 일을 짧게 보고한 뒤 멈추세요."
+    ),
+}
+
+
+def _read_input() -> dict:
+    try:
+        raw = sys.stdin.buffer.read().decode("utf-8", "replace")
+        data = json.loads(raw) if raw.strip() else {}
+        return data if isinstance(data, dict) else {}
+    except Exception:
+        return {}
+
+
+def _emit(payload: dict) -> None:
+    # ensure_ascii=True: Windows 콘솔 인코딩과 상관없이 안전하게 전달됩니다.
+    sys.stdout.write(json.dumps(payload, ensure_ascii=True))
+    sys.stdout.flush()
+
+
+def _context(event: str, text: str) -> None:
+    _emit({"hookSpecificOutput": {"hookEventName": event, "additionalContext": text}})
+
+
+def _paused(now: float) -> bool:
+    data = read_json(paths.pause_file())
+    try:
+        return bool(data) and float(data.get("until", 0)) > now
+    except (TypeError, ValueError, AttributeError):
+        return False
+
+
+def _state_path(session_id: str):
+    safe = "".join(c for c in session_id if c.isalnum() or c in "-_")[:80] or "default"
+    return paths.state_dir() / f"{safe}.json"
+
+
+def _current(now: float) -> tuple[dict, dict]:
+    cfg = config.load()
+    return cfg, usage.evaluate(usage.read_snapshot(), cfg, now)
+
+
+def _limit_text(ev: dict) -> str:
+    return " / ".join(usage.summary_lines(ev)[:-1]) or "사용량 정보 없음"
+
+
+def session_start(data: dict, now: float) -> None:
+    cfg, ev = _current(now)
+    lines = ["[usage-guard] 현재 Claude 요금제 사용량"] + usage.summary_lines(ev, now)
+    age = ev.get("age_seconds")
+    if age is not None and age > STALE_SECONDS:
+        lines.append("주의: 기록이 오래되어 실제와 다를 수 있습니다. 첫 응답 이후 갱신됩니다.")
+    if ev["level"] in INSTRUCTIONS:
+        lines.append(f"지시: {INSTRUCTIONS[ev['level']]}")
+    lines.append("긴 작업 계획이나 하위 에이전트 사용 전에는 usage-guard 스킬의 기준을 따르세요.")
+    _context("SessionStart", "\n".join(lines))
+    _cleanup_old_state(now)
+
+
+def post_tool(data: dict, now: float) -> None:
+    cfg, ev = _current(now)
+    level = ev["level"]
+    if level == "unknown":
+        return
+    state_path = _state_path(str(data.get("session_id") or "default"))
+    state = read_json(state_path) or {}
+    last = state.get("notified", "ok")
+    if usage.RANK[level] > usage.RANK.get(last, 0):
+        text = (
+            f"[usage-guard] 사용량 단계가 '{level}'({usage.LEVEL_LABEL[level]})로 올라갔습니다. "
+            f"{_limit_text(ev)}\n지시: {INSTRUCTIONS[level]}"
+        )
+        _context("PostToolUse", text)
+    if level != last:
+        # 초기화로 단계가 내려가면 기록만 갱신해서, 다시 올라갈 때 또 알려 줍니다.
+        atomic_write_json(state_path, {"notified": level, "updated_epoch": now})
+
+
+def pre_tool(data: dict, now: float) -> None:
+    cfg, ev = _current(now)
+    if ev["level"] != "stop" or not cfg.get("hard_stop", True) or _paused(now):
+        return
+    if str(data.get("tool_name") or "") in set(cfg.get("stop_allow_tools") or []):
+        return
+    launcher = paths.launcher_file()
+    reason = (
+        f"[usage-guard] 사용량이 중단 기준을 넘어 도구 실행을 막았습니다. {_limit_text(ev)}. "
+        "작업을 멈추고 지금까지 한 일과 남은 일을 사용자에게 보고하세요. "
+        f"사용자가 계속하려면 터미널에서 python \"{launcher}\" pause 30 을 실행하면 30분간 해제됩니다."
+    )
+    _emit({"hookSpecificOutput": {
+        "hookEventName": "PreToolUse",
+        "permissionDecision": "deny",
+        "permissionDecisionReason": reason,
+    }})
+
+
+def _cleanup_old_state(now: float, max_age: float = 7 * 24 * 3600) -> None:
+    try:
+        for p in paths.state_dir().glob("*.json"):
+            if now - p.stat().st_mtime > max_age:
+                p.unlink()
+    except OSError:
+        pass
+
+
+HANDLERS = {"session-start": session_start, "post-tool": post_tool, "pre-tool": pre_tool}
+
+
+def run(event: str) -> int:
+    handler = HANDLERS.get(event)
+    if handler is None:
+        return 0
+    try:
+        handler(_read_input(), time.time())
+    except Exception as exc:  # 어떤 경우에도 Claude Code를 막지 않습니다.
+        get_logger("hooks").warning("훅 %s 오류: %r", event, exc)
+    return 0
