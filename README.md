@@ -216,7 +216,7 @@ usage.json ──▶ 훅 4개 (시작 알림 / 연결 점검 / 단계 상승 알
 |---|---|
 | Windows 11 | 자동 테스트, 실제 Claude Code(VS Code 확장 2.1.346)에서 동작 |
 | Linux (Debian 컨테이너) | 자동 테스트(Python 3.8, 3.13), 설치·제거. 실제 Claude Code로는 아직 확인하지 못함 |
-| macOS | 아직 확인하지 못함 |
+| macOS | 자동 테스트(Python 3.8, 3.13). 실제 Claude Code로는 아직 확인하지 못함 |
 
 ## 파일 위치
 
