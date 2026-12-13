@@ -1,0 +1,20 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "claude-usage-guard"
+description = "Claude Code가 요금제 사용량을 확인하고 작업 규모를 조절하게 해 주는 훅과 스킬"
+readme = "README.md"
+requires-python = ">=3.8"
+dynamic = ["version"]
+dependencies = []
+
+[project.scripts]
+claude-usage-guard = "claude_usage_guard.cli:main"
+
+[tool.hatch.version]
+path = "claude_usage_guard/__init__.py"
+
+[tool.hatch.build.targets.wheel]
+packages = ["claude_usage_guard"]

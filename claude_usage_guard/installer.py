@@ -1,11 +1,11 @@
 """설치와 제거.
 
 설치가 하는 일:
-  1. 이 패키지를 %USERPROFILE%\\.claude\\usage-guard\\lib 로 복사하고 런처(ug.py)를 만듭니다.
+  1. 이 패키지를 ~/.claude/usage-guard/lib 로 복사하고 런처(ug.py)를 만듭니다.
   2. Claude Code 설정 파일에 훅 4개를 넣습니다 (바꾸기 전에 백업).
   3. usage-guard 스킬을 설치합니다.
   4. 사용량을 한 번 조회해 봅니다.
-source가 proxy일 때는 4 대신 ANTHROPIC_BASE_URL을 넣고, 시작프로그램에 등록하고, 프록시를 켭니다.
+source가 proxy일 때는 4 대신 ANTHROPIC_BASE_URL을 넣고, Windows면 시작프로그램에 등록하고, 프록시를 켭니다.
 """
 
 from __future__ import annotations
@@ -186,9 +186,12 @@ def install(project: Path | None = None, set_env: bool = True, autostart: bool =
     # 1) 패키지 복사와 런처
     dest_pkg = paths.lib_dir() / "claude_usage_guard"
     if dest_pkg.resolve() != PKG_DIR:
-        if dest_pkg.exists():
-            shutil.rmtree(dest_pkg)
-        shutil.copytree(PKG_DIR, dest_pkg, ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
+        # 다른 세션의 훅이나 프록시가 이 폴더를 쓰는 중일 수 있으므로 지우지 않고 덮어씁니다.
+        shutil.copytree(PKG_DIR, dest_pkg, ignore=shutil.ignore_patterns("__pycache__", "*.pyc"),
+                        dirs_exist_ok=True)
+        for old in dest_pkg.glob("*.py"):
+            if not (PKG_DIR / old.name).exists():
+                old.unlink()
     launcher = paths.launcher_file()
     launcher.write_text(LAUNCHER_SOURCE, encoding="utf-8")
     msgs.append(f"프로그램 설치: {gdir}")
@@ -277,7 +280,7 @@ def install(project: Path | None = None, set_env: bool = True, autostart: bool =
     # 4) 자동 시작
     if autostart:
         target = write_autostart(launcher)
-        msgs.append(f"자동 시작 등록: {target}" if target else "자동 시작: Windows가 아니라서 건너뜀")
+        msgs.append(f"자동 시작 등록: {target}" if target else "자동 시작: 등록하지 않음 (세션을 열 때 훅이 프록시를 켭니다)")
 
     # 5) 프록시 시작
     if start:
@@ -285,7 +288,7 @@ def install(project: Path | None = None, set_env: bool = True, autostart: bool =
         msgs.append(f"프록시: {text}")
         if not ok and set_env:
             msgs.append("경고: 프록시가 꺼져 있으면 Claude Code가 API에 연결하지 못합니다. "
-                        "'ug.py env off'로 임시 해제할 수 있습니다.")
+                        f"임시 해제: {process.user_command('env off')}")
     return msgs
 
 

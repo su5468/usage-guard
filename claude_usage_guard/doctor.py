@@ -70,7 +70,7 @@ def run() -> int:
         elif cfg["source"] != "proxy":
             _line(True, f"프록시를 거치지 않음 (ANTHROPIC_BASE_URL: {base or '없음'})")
         else:
-            _line(None, f"ANTHROPIC_BASE_URL가 프록시가 아닙니다 ({base or '없음'}). 사용량이 기록되지 않습니다. 켜기: ug.py env on")
+            _line(None, f"ANTHROPIC_BASE_URL가 프록시가 아닙니다 ({base or '없음'}). 사용량이 기록되지 않습니다. 켜기: {process.user_command('env on')}")
 
     # 스킬
     skill = paths.user_skills_dir() / installer.SKILL_NAME / "SKILL.md"
@@ -84,7 +84,7 @@ def run() -> int:
     elif not need_proxy:
         _line(None, "프록시: 꺼져 있음 (지금은 필요 없음)")
     else:
-        _line(False, f"프록시가 꺼져 있습니다. 켜기: ug.py start  (기록: {paths.log_file('proxy')})")
+        _line(False, f"프록시가 꺼져 있습니다. 켜기: {process.user_command('start')}  (기록: {paths.log_file('proxy')})")
         problems += 1
 
     # 자동 시작

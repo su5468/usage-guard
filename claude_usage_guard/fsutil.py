@@ -11,13 +11,18 @@ from typing import Any
 
 def atomic_write_json(path: Path, data: Any) -> None:
     """임시 파일에 쓴 뒤 교체해서, 읽는 쪽이 반쯤 쓰인 파일을 보지 않게 합니다."""
-    import tempfile  # 훅은 대부분 쓰기 없이 끝나므로 필요할 때만 불러옵니다.
+    import shutil  # 훅은 대부분 쓰기 없이 끝나므로 필요할 때만 불러옵니다.
+    import tempfile
 
+    # 설정 파일을 dotfiles 저장소 등에 심볼릭 링크로 걸어 둔 경우, 링크를 지우지 않고 원본을 고칩니다.
+    path = Path(os.path.realpath(str(path)))
     path.parent.mkdir(parents=True, exist_ok=True)
     fd, tmp = tempfile.mkstemp(prefix=path.name + ".", suffix=".tmp", dir=str(path.parent))
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as f:
             json.dump(data, f, ensure_ascii=False, indent=2)
+        if path.exists():
+            shutil.copymode(str(path), tmp)
         # Windows에서는 다른 프로세스가 파일을 읽는 순간 교체가 실패할 수 있어 몇 번 재시도합니다.
         for attempt in range(10):
             try:

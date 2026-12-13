@@ -109,7 +109,7 @@ def to_proxy(cfg: dict) -> str | None:
             return str(exc)
         current = base_url_in(settings)
         if current and not config.is_own_url(cfg, current) and current.rstrip("/") not in known:
-            return f"다른 게이트웨이({current})를 쓰고 있어 바꾸지 않았습니다. ug install을 다시 실행하세요."
+            return f"다른 게이트웨이({current})를 쓰고 있어 바꾸지 않았습니다. 설치 명령을 다시 실행하세요."
         pending.append((path, settings))
     for path, settings in pending:
         installer.save_settings(path, installer.set_base_url(settings, config.proxy_url(cfg)))

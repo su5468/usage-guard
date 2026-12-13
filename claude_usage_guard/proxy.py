@@ -39,7 +39,9 @@ LOOPBACK = {"127.0.0.1", "::1", "localhost"}
 
 class GuardServer(ThreadingHTTPServer):
     daemon_threads = True
-    allow_reuse_address = False  # Windows에서 같은 포트를 두 프로세스가 잡는 것을 막습니다.
+    # Windows에서는 켜면 두 프로세스가 같은 포트를 잡을 수 있습니다.
+    # macOS/Linux에서는 꺼 두면 재시작 직후 한동안 포트를 다시 열 수 없습니다.
+    allow_reuse_address = os.name != "nt"
 
     def __init__(self, address, upstream: str, timeout: float, logger: logging.Logger):
         super().__init__(address, Handler)

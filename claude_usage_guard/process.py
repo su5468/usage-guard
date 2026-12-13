@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import shlex
 import socket
 import subprocess
 import sys
@@ -54,9 +55,14 @@ def stable_python() -> str:
     return str(exe)
 
 
+TERMINAL = "PowerShell" if os.name == "nt" else "터미널"
+
+
 def user_command(args: str) -> str:
-    """사용자가 PowerShell에 그대로 붙여 넣을 수 있는 명령 (python이 PATH에 없어도 동작)."""
-    return f'& "{stable_python()}" "{paths.launcher_file()}" {args}'
+    """사용자가 터미널에 그대로 붙여 넣을 수 있는 명령 (python이 PATH에 없어도 동작)."""
+    if os.name == "nt":
+        return f'& "{stable_python()}" "{paths.launcher_file()}" {args}'
+    return f"{shlex.quote(stable_python())} {shlex.quote(str(paths.launcher_file()))} {args}"
 
 
 def pythonw_executable() -> str:
@@ -89,6 +95,8 @@ def _wait_port_free(cfg: dict, wait_seconds: float = 5.0) -> None:
     deadline = time.time() + wait_seconds
     while time.time() < deadline:
         with socket.socket() as s:
+            if os.name != "nt":
+                s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
             try:
                 s.bind((cfg["host"], cfg["port"]))
                 return

@@ -164,7 +164,7 @@ def pre_tool(data: dict, now: float) -> None:
     reason = (
         f"[usage-guard] 사용량이 중단 기준을 넘어 도구 실행을 막았습니다. {_limit_text(ev)}. "
         "작업을 멈추고 지금까지 한 일과 남은 일을 사용자에게 보고하세요. "
-        f"사용자가 계속하려면 PowerShell에서 {process.user_command('pause 30')} 을 실행하면 30분간 해제됩니다."
+        f"사용자가 계속하려면 {process.TERMINAL}에서 {process.user_command('pause 30')} 을 실행하면 30분간 해제됩니다."
     )
     _emit({"hookSpecificOutput": {
         "hookEventName": "PreToolUse",

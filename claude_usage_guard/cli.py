@@ -22,9 +22,21 @@ from pathlib import Path
 
 
 def _setup_stdio() -> None:
+    import os
+
     for stream in (sys.stdout, sys.stderr):
         try:
-            stream.reconfigure(errors="replace")  # type: ignore[attr-defined]
+            # Claude가 읽는 출력이나, 한글을 표현할 수 없는 환경으로 보내는 출력은 UTF-8로 씁니다.
+            # (Windows 콘솔 화면에는 Python이 직접 유니코드로 쓰므로 영향이 없습니다.)
+            use_utf8 = bool(os.environ.get("CLAUDECODE"))
+            try:
+                "가".encode(stream.encoding or "ascii")
+            except (LookupError, UnicodeEncodeError):
+                use_utf8 = True
+            if use_utf8:
+                stream.reconfigure(encoding="utf-8", errors="replace")  # type: ignore[attr-defined]
+            else:
+                stream.reconfigure(errors="replace")  # type: ignore[attr-defined]
         except Exception:
             pass
 
@@ -40,7 +52,8 @@ def cmd_install(a) -> int:
     _print_lines(installer.install(project=project, set_env=not a.no_env, autostart=not a.no_autostart,
                                    start=not a.no_start, port=a.port, source=a.source))
     print()
-    print("완료. 지금부터 새로 여는 Claude Code 세션에 적용됩니다. 확인 (PowerShell):")
+    print("완료. 지금부터 새로 여는 Claude Code 세션에 적용됩니다.")
+    print(f"확인 ({process.TERMINAL}):")
     print("  " + process.user_command("doctor"))
     return 0
 
@@ -65,7 +78,7 @@ def cmd_stop(a) -> int:
     # 프록시만 끄면 열려 있는 Claude Code가 API에 연결하지 못하므로 주소부터 되돌립니다.
     if route.to_direct(cfg):
         route.update_state(active="poll", reverted=False)
-        print("프록시를 거치지 않게 되돌렸습니다. 다시 거치려면: ug.py env on")
+        print(f"프록시를 거치지 않게 되돌렸습니다. 다시 거치려면: {process.user_command('env on')}")
         time.sleep(route.SETTLE_SECONDS)
     ok, text = process.stop(cfg)
     print(text)
@@ -127,11 +140,11 @@ def cmd_status(a) -> int:
 
 
 def cmd_pause(a) -> int:
-    from . import paths
+    from . import paths, process
     from .fsutil import atomic_write_json
     until = time.time() + a.minutes * 60
     atomic_write_json(paths.pause_file(), {"until": until})
-    print(f"{a.minutes}분 동안 중단 단계에서도 도구 실행을 막지 않습니다. 다시 켜려면: ug resume")
+    print(f"{a.minutes}분 동안 중단 단계에서도 도구 실행을 막지 않습니다. 다시 켜려면: {process.user_command('resume')}")
     return 0
 
 

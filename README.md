@@ -1,7 +1,7 @@
 # claude-usage-guard
 
 Claude Code가 자기 요금제 사용량(5시간·7일 한도)을 보고 알아서 작업 규모를 조절하게 해 주는 도구입니다.
-Windows, Python 표준 라이브러리만 사용합니다 (추가 설치 없음).
+Windows, macOS, Linux(WSL 포함)에서 동작하고, Python 표준 라이브러리만 사용합니다.
 
 ```
 평소 (기본)
@@ -32,31 +32,41 @@ usage.json ──▶ 훅 4개 (시작 알림 / 연결 점검 / 단계 상승 알
 | `get_usage` | 조회만. 프록시는 절대 쓰지 않음 | 가능 |
 | `proxy` | 항상 프록시. 응답마다 갱신되어 가장 정확 | 불가 |
 
-바꾸려면 `ug install --source get_usage`처럼 다시 설치합니다. 전환이나 복귀가 일어나면 Claude가 알려 줍니다.
+바꾸려면 설치 명령 끝에 `--source get_usage`처럼 붙여 다시 설치합니다. 전환이나 복귀가 일어나면 Claude가 알려 줍니다.
 
 ## 필요한 것
 
-- Windows 10/11
-- [uv](https://docs.astral.sh/uv/) (권장). Python은 uv가 알아서 준비하므로 따로 설치하지 않아도 됩니다.
-  - uv 없이 쓰려면 Python 3.8 이상을 설치하고, 아래 `uv run --no-project`를 `python`으로 바꿔 실행하세요.
-    `python --version`에 버전 번호가 나오지 않으면 실제로는 설치되지 않은 상태입니다 (Microsoft Store 연결용 빈 명령).
-- Claude Pro/Max 구독으로 로그인한 Claude Code (API 키 로그인에서는 사용량 헤더가 오지 않습니다)
+- Windows 10/11, macOS, Linux 중 하나
+- [uv](https://docs.astral.sh/uv/getting-started/installation/) (권장). Python은 uv가 알아서 준비합니다.
+  - uv 없이 쓰려면 Python 3.8 이상을 설치하고, 아래 `uv run --no-project`를 `python`(macOS/Linux는 `python3`)으로 바꿔 실행하세요.
+  - Windows에서 `python --version`에 버전 번호가 나오지 않으면 설치되지 않은 상태입니다 (Microsoft Store 연결용 빈 명령).
+- 요금제 구독(Pro/Max 등)으로 로그인한 최신 Claude Code. API 키 로그인에서는 사용량 정보가 오지 않습니다.
+  - 터미널 설치(기본 설치, npm, Homebrew)와 VS Code 계열 편집기의 확장을 자동으로 찾습니다.
+
+| 환경 | 확인한 내용 |
+|---|---|
+| Windows 11 | 자동 테스트, 실제 Claude Code(VS Code 확장 2.1.346)에서 동작 |
+| Linux (Debian 컨테이너) | 자동 테스트(Python 3.8, 3.13), 설치·제거. 실제 Claude Code로는 아직 확인하지 못함 |
+| macOS | 아직 확인하지 못함 |
 
 ## 설치
 
-압축을 푼 폴더에서 PowerShell을 엽니다.
+아래 명령은 PowerShell, bash, zsh에서 똑같이 쓸 수 있습니다. 이 폴더에서 실행하세요.
 
-```powershell
+```
 uv run --no-project install.py
-uv run --no-project "$env:USERPROFILE\.claude\usage-guard\ug.py" doctor
+uv run --no-project "$HOME/.claude/usage-guard/ug.py" doctor
 ```
 
-`사용량 조회: 성공`과 `이상 없음`이 나오면 끝입니다. 새로 여는 Claude Code 세션부터 적용됩니다.
+`사용량 조회 성공`과 `이상 없음`이 나오면 끝입니다. 새로 여는 Claude Code 세션부터, 모든 프로젝트에 적용됩니다.
 
-- 항상 프록시를 쓰려면: `uv run --no-project install.py --source proxy`
-  (로그인 시 자동 시작이 등록됩니다. 연결은 나중에 하려면 `--no-env`를 붙이고 `ug env on`으로 켭니다.)
-- 특정 프로젝트에서만 쓰려면: `uv run --no-project install.py --project C:\path\to\repo`
-  (그 프로젝트의 `.claude\settings.local.json`과 `.claude\skills`에만 설치)
+- git 저장소로 배포된 경우 내려받지 않고 바로 설치할 수도 있습니다: `uvx --from git+<저장소 주소> claude-usage-guard install`
+- 항상 프록시를 쓰려면: 설치 명령 끝에 `--source proxy`
+  (연결은 나중에 하려면 `--no-env`를 붙이고 `ug env on`으로 켭니다.)
+- 특정 프로젝트에서만 쓰려면: 설치 명령 끝에 `--project <프로젝트 폴더>`
+  (그 프로젝트의 `.claude/settings.local.json`과 `.claude/skills`에만 설치. 전체 설치와 함께 쓰면 이중으로 등록되니 하나만 쓰세요.)
+- Windows와 WSL은 서로 다른 환경입니다. 양쪽에서 Claude Code를 쓴다면 각각 설치하세요.
+- `CLAUDE_CONFIG_DIR`로 Claude 설정 폴더를 옮겼다면 그 폴더에 설치됩니다. 아래의 `~/.claude`를 그 폴더로 바꿔 읽으세요.
 
 ### uv와 Python 경로
 
@@ -79,21 +89,21 @@ uv run --no-project "$env:USERPROFILE\.claude\usage-guard\ug.py" doctor
 
 "남은 사용량 알려줘"처럼 물어봐도 됩니다. 긴 작업을 계획할 때는 Claude가 스스로 스킬을 쓰기도 하지만, 매번 그런다는 보장은 없습니다.
 
-**작업이 막혔을 때**: 초기화 시각까지 기다리거나, 차단 안내문에 나온 `pause 30` 명령을 PowerShell에 붙여 넣으면 30분간 풀립니다.
+**작업이 막혔을 때**: 초기화 시각까지 기다리거나, 차단 안내문에 나온 `pause 30` 명령을 터미널에 붙여 넣으면 30분간 풀립니다.
 막혀 있는 동안에는 스킬의 확인 명령도 막히므로 터미널에서 `ug status`로 확인하세요 (`ug`는 [명령 모음](#명령-모음) 참고).
 
 ### 업데이트와 제거
 
 새 버전을 받은 폴더에서 설치 명령을 다시 실행하면 업데이트됩니다. 설정은 유지됩니다.
 
-```powershell
+```
 uv run --no-project install.py
 ```
 
 제거하면 훅과 스킬이 지워지고 원래 설정으로 돌아갑니다. 기록까지 지우려면 끝에 `--purge`를 붙입니다.
 
-```powershell
-uv run --no-project "$env:USERPROFILE\.claude\usage-guard\ug.py" uninstall
+```
+uv run --no-project "$HOME/.claude/usage-guard/ug.py" uninstall
 ```
 
 ## 단계와 동작
@@ -111,10 +121,18 @@ uv run --no-project "$env:USERPROFILE\.claude\usage-guard\ug.py" uninstall
 
 ## 명령 모음
 
-자주 쓴다면 PowerShell 프로필(`notepad $PROFILE`)에 줄여 쓰는 함수를 추가해 두세요:
+줄여 쓰는 `ug` 명령은 자동으로 등록되지 않습니다. 쓰려면 셸 설정 파일에 한 줄을 추가하고 터미널을 다시 여세요.
+
+PowerShell (`notepad $PROFILE`):
 
 ```powershell
-function ug { uv run --no-project "$env:USERPROFILE\.claude\usage-guard\ug.py" @args }
+function ug { uv run --no-project "$HOME/.claude/usage-guard/ug.py" @args }
+```
+
+bash, zsh (`~/.bashrc` 또는 `~/.zshrc`):
+
+```sh
+ug() { uv run --no-project "$HOME/.claude/usage-guard/ug.py" "$@"; }
 ```
 
 | 명령 | 하는 일 |
@@ -130,7 +148,7 @@ function ug { uv run --no-project "$env:USERPROFILE\.claude\usage-guard\ug.py" @
 
 ## 설정 바꾸기
 
-`%USERPROFILE%\.claude\usage-guard\config.json`을 고칩니다.
+`~/.claude/usage-guard/config.json`을 고칩니다.
 
 ```json
 {
@@ -151,7 +169,7 @@ function ug { uv run --no-project "$env:USERPROFILE\.claude\usage-guard\ug.py" @
 - `claude_path`: Claude 실행 파일을 자동으로 찾지 못할 때만 적습니다.
 - `hard_stop`: `false`면 stop 단계에서도 막지 않고 알림만 보냅니다.
 - `stop_allow_tools`: stop 단계에서도 허용할 도구 이름 (예: `["TodoWrite"]`).
-- 기준을 바꾼 뒤 `ug install --no-start`를 다시 실행하면 스킬에 적힌 숫자도 갱신됩니다. 설정은 유지되고 중복 등록되지 않습니다.
+- 기준을 바꾼 뒤 설치 명령을 다시 실행하면 스킬에 적힌 숫자도 갱신됩니다. 설정은 유지되고 중복 등록되지 않습니다.
 - 포트를 바꾸려면 `uv run --no-project install.py --port 8899`처럼 다시 설치하세요. 프록시를 쓰는 중이었다면 이미 열려 있던 Claude Code 세션은 다시 여세요.
 - `upstream` 등 프록시 설정을 바꾼 뒤 `ug start`를 실행하면 새 설정으로 다시 시작합니다.
 - 파일에 오타가 있으면 기본값으로 동작하고 `ug status`, `ug doctor`, 세션 시작 알림이 알려 줍니다. 고치기 전에는 `install`, `env`, `uninstall`이 실행되지 않습니다.
@@ -163,7 +181,7 @@ function ug { uv run --no-project "$env:USERPROFILE\.claude\usage-guard\ug.py" @
 
 **사용량이 계속 "데이터 없음"입니다.**
 `ug doctor`를 실행해 보세요.
-- `사용량 조회 실패`에 이유가 함께 나옵니다. 실행 파일을 못 찾으면 `claude_path`를 적으세요.
+- `사용량 조회 실패`에 이유가 함께 나옵니다. 실행 파일을 못 찾으면 터미널에서 `which claude`(PowerShell은 `(Get-Command claude).Source`)로 나온 경로를 `claude_path`에 적으세요.
 - `source`가 `proxy`인데 `ANTHROPIC_BASE_URL가 프록시가 아닙니다`라고 나오면 `ug env on`을 실행하세요.
 - 프록시를 쓰는데 기록이 없다면 API 키 로그인이거나 헤더 형식이 바뀐 것일 수 있습니다.
   `usage.json`의 `raw`에 들어온 헤더 원본이 남으니 확인해 보세요.
@@ -174,21 +192,21 @@ function ug { uv run --no-project "$env:USERPROFILE\.claude\usage-guard\ug.py" @
 **회사망 프록시를 씁니다.**
 `HTTPS_PROXY` 환경 변수가 있으면 그 경유로 연결합니다.
 
-**기록 파일**: `%USERPROFILE%\.claude\usage-guard\proxy.log`, `hooks.log`
+**기록 파일**: `~/.claude/usage-guard/proxy.log`, `hooks.log`
 
 ## 파일 위치
 
 | 위치 | 내용 |
 |---|---|
-| `%USERPROFILE%\.claude\usage-guard\ug.py` | 실행 런처 |
-| `...\usage-guard\lib\` | 프로그램 |
-| `...\usage-guard\usage.json` | 최신 사용량 |
-| `...\usage-guard\config.json` | 설정 |
-| `...\usage-guard\source.json` | 조회·전환 상태 |
-| `...\usage-guard\backups\` | 바꾸기 전 settings.json 백업 |
-| `%USERPROFILE%\.claude\skills\usage-guard\SKILL.md` | 스킬 |
-| `%USERPROFILE%\.claude\settings.json` | 훅 4개 추가됨 (프록시를 쓸 때는 `env.ANTHROPIC_BASE_URL`도) |
-| 시작프로그램 폴더의 `claude-usage-guard.cmd` | 로그인 시 프록시 자동 시작 (`source`가 `proxy`일 때만) |
+| `~/.claude/usage-guard/ug.py` | 실행 런처 |
+| `~/.claude/usage-guard/lib/` | 프로그램 |
+| `~/.claude/usage-guard/usage.json` | 최신 사용량 |
+| `~/.claude/usage-guard/config.json` | 설정 |
+| `~/.claude/usage-guard/source.json` | 조회·전환 상태 |
+| `~/.claude/usage-guard/backups/` | 바꾸기 전 settings.json 백업 |
+| `~/.claude/skills/usage-guard/SKILL.md` | 스킬 |
+| `~/.claude/settings.json` | 훅 4개 추가됨 (프록시를 쓸 때는 `env.ANTHROPIC_BASE_URL`도) |
+| 시작프로그램 폴더의 `claude-usage-guard.cmd` | 로그인 시 프록시 자동 시작 (Windows에서 `source`가 `proxy`일 때만. macOS/Linux에서는 세션을 열 때 훅이 켭니다) |
 
 ## 보안과 한계
 
@@ -203,7 +221,7 @@ function ug { uv run --no-project "$env:USERPROFILE\.claude\usage-guard\ug.py" @
 
 ## 테스트
 
-```powershell
+```
 uv run --no-project python -m unittest discover -s tests -v
 ```
 

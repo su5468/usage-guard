@@ -53,7 +53,7 @@ os.environ["CLAUDE_USAGE_GUARD_CLAUDE"] = FAKE_CLAUDE
 
 from claude_usage_guard import config, installer, paths, poller, process, proxy, route, usage  # noqa: E402
 
-SECRET = "sk-ant-oat01-SECRET-TOKEN-SHOULD-NEVER-BE-LOGGED"
+SECRET = "fake-login-token-that-must-never-be-logged"
 RESET_5H = int(time.time()) + 3600
 RESET_7D = int(time.time()) + 4 * 86400
 
@@ -595,6 +595,17 @@ class InstallTests(unittest.TestCase):
             installer.uninstall()
         self.assertEqual(json.loads(paths.user_settings_file().read_text(encoding="utf-8")), {})
 
+    def test_reinstall_never_removes_running_code(self):
+        self._fresh()
+        installer.install(autostart=False, start=False)
+        pkg = paths.lib_dir() / "claude_usage_guard"
+        (pkg / "removed_module.py").write_text("", encoding="utf-8")
+        with mock.patch.object(shutil, "rmtree", side_effect=AssertionError("설치 중에 폴더를 지우면 안 됩니다")):
+            installer.install(autostart=False, start=False)
+        self.assertTrue((pkg / "skill" / "SKILL.md").exists())
+        self.assertFalse((pkg / "removed_module.py").exists())
+        installer.uninstall()
+
     def test_refuses_broken_settings(self):
         settings_path = paths.user_settings_file()
         settings_path.parent.mkdir(parents=True, exist_ok=True)
@@ -649,6 +660,72 @@ class PollTests(unittest.TestCase):
 
     def test_child_claude_does_not_run_hooks(self):
         self.assertIsNone(run_hook("session-start", {"session_id": "c"}, CLAUDE_USAGE_GUARD_CHILD="1"))
+
+
+class PortabilityTests(unittest.TestCase):
+    def test_find_claude_ignores_node(self):
+        node = Path(TMP) / "node.exe"
+        claude = Path(TMP) / "claude.exe"
+        node.touch()
+        claude.touch()
+        with mock.patch.dict(os.environ, {"CLAUDE_CODE_EXECPATH": str(node)}), \
+                mock.patch.object(poller.shutil, "which", return_value=str(claude)):
+            os.environ.pop("CLAUDE_USAGE_GUARD_CLAUDE")
+            self.assertEqual(poller.find_claude({}), str(claude))
+            os.environ["CLAUDE_CODE_EXECPATH"] = str(claude)
+            self.assertEqual(poller.find_claude({}), str(claude))
+
+    def test_timeout_kills_wrapped_claude(self):
+        """npm의 claude.cmd처럼 껍데기가 실제 프로그램을 띄우는 경우에도 제때 끝나야 합니다."""
+        folder = Path(tempfile.mkdtemp(dir=TMP))
+        if os.name == "nt":
+            wrapper = folder / "claude.cmd"
+            wrapper.write_text(f'@echo off\r\n"{sys.executable}" "{FAKE_CLAUDE}" %*\r\n', encoding="oem")
+        else:
+            wrapper = folder / "claude"
+            wrapper.write_text(f'#!/bin/sh\n"{sys.executable}" "{FAKE_CLAUDE}" "$@"\n', encoding="utf-8")
+            wrapper.chmod(0o755)
+        with mock.patch.dict(os.environ, {"CLAUDE_USAGE_GUARD_CLAUDE": str(wrapper)}):
+            set_reply(five=12)
+            self.assertEqual(poller.poll(config.load(), 10)["windows"]["five_hour"]["used_percentage"], 12)
+            set_raw_reply("hang")
+            start = time.monotonic()
+            with self.assertRaises(poller.PollError):
+                poller.poll(config.load(), 1.5)
+            self.assertLess(time.monotonic() - start, 8)
+
+    def test_symlinked_settings_stay_symlinked(self):
+        folder = Path(tempfile.mkdtemp(dir=TMP))
+        real, link = folder / "dotfiles.json", folder / "settings.json"
+        real.write_text("{}", encoding="utf-8")
+        try:
+            link.symlink_to(real)
+        except OSError:
+            self.skipTest("심볼릭 링크를 만들 권한이 없습니다")
+        installer.save_settings(link, {"a": 1})
+        self.assertTrue(link.is_symlink())
+        self.assertEqual(json.loads(real.read_text(encoding="utf-8")), {"a": 1})
+
+    @unittest.skipIf(os.name == "nt", "파일 권한은 macOS/Linux만")
+    def test_file_mode_is_kept(self):
+        path = Path(tempfile.mkdtemp(dir=TMP)) / "settings.json"
+        path.write_text("{}", encoding="utf-8")
+        path.chmod(0o640)
+        installer.save_settings(path, {})
+        self.assertEqual(path.stat().st_mode & 0o777, 0o640)
+
+    def test_output_without_korean_codepage(self):
+        env = {**os.environ, "PYTHONPATH": str(ROOT), "PYTHONIOENCODING": "cp1252"}
+        out = subprocess.run([sys.executable, "-m", "claude_usage_guard", "resume"], capture_output=True, env=env, timeout=20)
+        self.assertIn("일시 해제", out.stdout.decode("utf-8"))
+
+    def test_user_command_runs_in_shell(self):
+        installer.install(autostart=False, start=False)
+        command = process.user_command("resume")
+        shell = ["powershell.exe", "-NoProfile", "-Command", command] if os.name == "nt" else ["sh", "-c", command]
+        out = subprocess.run(shell, capture_output=True, timeout=60)
+        self.assertEqual(out.returncode, 0, out.stderr)
+        installer.uninstall()
 
 
 class StablePythonTests(unittest.TestCase):

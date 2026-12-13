@@ -1,7 +1,7 @@
 """파일 위치를 한곳에서 관리합니다.
 
 기본 위치:
-  %USERPROFILE%\\.claude\\usage-guard\\   (CLAUDE_CONFIG_DIR가 있으면 그 아래)
+  ~/.claude/usage-guard/   (CLAUDE_CONFIG_DIR가 있으면 그 아래)
 테스트나 다른 위치가 필요하면 CLAUDE_USAGE_GUARD_HOME 환경 변수로 바꿀 수 있습니다.
 """
 

@@ -11,6 +11,7 @@ import json
 import os
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import threading
@@ -43,13 +44,34 @@ def find_claude(cfg: dict) -> str | None:
     """Claude 실행 파일. 설정 > 지금 세션이 쓰는 것 > PATH > VS Code 확장에 든 것 순서."""
     home = Path.home()
     name = "claude.exe" if os.name == "nt" else "claude"
+    # npm으로 설치한 Claude에서는 이 값이 claude가 아니라 node일 수 있습니다.
+    current = os.environ.get("CLAUDE_CODE_EXECPATH")
+    if current and not Path(current).name.lower().startswith("claude"):
+        current = None
     candidates = [os.environ.get("CLAUDE_USAGE_GUARD_CLAUDE"), cfg.get("claude_path"),
-                  os.environ.get("CLAUDE_CODE_EXECPATH"), shutil.which("claude"),
-                  str(home / ".local" / "bin" / name)]
-    for root in (".vscode", ".vscode-insiders", ".cursor"):
+                  current, shutil.which("claude"),
+                  str(home / ".local" / "bin" / name), str(home / ".claude" / "local" / name)]
+    if os.name != "nt":
+        # 앱에서 실행된 세션은 PATH가 짧을 수 있습니다.
+        candidates += ["/opt/homebrew/bin/claude", "/usr/local/bin/claude"]
+    for root in (".vscode", ".vscode-insiders", ".vscode-server", ".cursor", ".cursor-server", ".windsurf"):
         found = (home / root / "extensions").glob(f"anthropic.claude-code-*/resources/native-binary/{name}")
         candidates += [str(p) for p in sorted(found, key=_version_key, reverse=True)]
     return next((c for c in candidates if c and Path(c).is_file()), None)
+
+
+def _kill(proc: subprocess.Popen) -> None:
+    """자식까지 끝냅니다. npm의 claude.cmd는 실제 프로그램을 자식으로 띄우므로 그것만 끄면 남습니다."""
+    if os.name == "nt":
+        subprocess.run(["taskkill", "/F", "/T", "/PID", str(proc.pid)], stdin=subprocess.DEVNULL,
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, creationflags=0x08000000)
+    else:
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)
+        except OSError:
+            pass
+    if proc.poll() is None:
+        proc.kill()
 
 
 def query(cfg: dict, timeout: float) -> dict:
@@ -65,7 +87,7 @@ def query(cfg: dict, timeout: float) -> dict:
     paths.guard_dir().mkdir(parents=True, exist_ok=True)
     try:
         proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-                                cwd=str(paths.guard_dir()), env=env,
+                                cwd=str(paths.guard_dir()), env=env, start_new_session=os.name != "nt",
                                 creationflags=0x08000000 if os.name == "nt" else 0)  # CREATE_NO_WINDOW
     except OSError as exc:
         raise PollError(f"Claude를 실행하지 못했습니다: {exc}")
@@ -74,7 +96,7 @@ def query(cfg: dict, timeout: float) -> dict:
 
     def give_up() -> None:
         timed_out.set()
-        proc.kill()
+        _kill(proc)
 
     timer = threading.Timer(timeout, give_up)
     timer.daemon = True
@@ -108,7 +130,7 @@ def query(cfg: dict, timeout: float) -> dict:
         try:
             proc.wait(2)
         except subprocess.TimeoutExpired:
-            proc.kill()
+            _kill(proc)
             proc.wait()
         proc.stdout.close()
     raise PollError(f"{timeout:.0f}초 안에 응답이 없었습니다." if timed_out.is_set() else "응답 없이 종료됐습니다.")
