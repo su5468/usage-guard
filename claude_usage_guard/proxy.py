@@ -110,7 +110,7 @@ class GuardServer(ThreadingHTTPServer):
 
 class Handler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
-    server_version = f"claude-usage-guard/{__version__}"
+    server_version = f"usage-guard/{__version__}"
     server: GuardServer
 
     # 기본 접속 로그는 끕니다 (아래에서 필요한 것만 남김).
@@ -220,7 +220,7 @@ class Handler(BaseHTTPRequestHandler):
             srv.logger.warning("%s %s -> 업스트림 연결 실패: %s", self.command, self.path.split("?")[0], exc)
             self._send_json(502, {
                 "type": "error",
-                "error": {"type": "api_error", "message": f"claude-usage-guard: upstream unreachable ({exc})"},
+                "error": {"type": "api_error", "message": f"usage-guard: upstream unreachable ({exc})"},
             })
             return
 

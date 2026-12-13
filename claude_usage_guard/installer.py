@@ -29,7 +29,7 @@ HOOK_EVENTS = (
 )
 
 LAUNCHER_SOURCE = '''\
-# claude-usage-guard 런처 (설치 스크립트가 자동 생성)
+# usage-guard 런처 (설치 스크립트가 자동 생성)
 import os
 import sys
 
@@ -180,7 +180,7 @@ def write_autostart(launcher: Path) -> Path | None:
     pyw = process.pythonw_executable()
     body = (
         "@echo off\r\n"
-        "rem claude-usage-guard: start the usage proxy at login\r\n"
+        "rem usage-guard: start the usage proxy at login\r\n"
         f'start "" "{pyw}" "{launcher}" run\r\n'
     )
     # cmd.exe는 배치 파일을 시스템 코드 페이지(한국어 Windows는 cp949)로 읽습니다.

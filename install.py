@@ -1,4 +1,4 @@
-"""claude-usage-guard 설치 스크립트.
+"""usage-guard 설치 스크립트.
 
 사용법 (압축을 푼 폴더에서):
     uv run --no-project install.py                  # 설치 (python install.py도 됩니다)

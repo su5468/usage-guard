@@ -1,4 +1,4 @@
-# claude-usage-guard
+# usage-guard
 
 > [!WARNING]
 > **완전 바이브코딩으로 만든 도구입니다.** 코드 대부분을 AI(Claude)가 썼고, 사람이 꼼꼼히 검토하지 않았습니다.
@@ -6,7 +6,7 @@
 > - 잘못될 수 있습니다. 중요한 환경에서는 쓰지 마세요. 문제가 생기면 [제거](#업데이트와-제거)하세요.
 > - 개인이 만든 비공식 도구입니다. Anthropic이 만들거나 보증하지 않습니다.
 
-Claude Code가 자기 요금제 사용량(5시간·7일 한도)을 보고 알아서 작업 규모를 조절하게 해 주는 도구입니다.
+Claude Code가 자기 요금제 사용량(5시간·7일 한도)을 보고 알아서 작업 규모를 조절하게 해 주는 비공식 도구입니다.
 Windows, macOS, Linux(WSL 포함)를 지원하도록 만들었고([확인한 범위](#지원-환경)), Python 표준 라이브러리만 사용합니다.
 
 ## 설치
@@ -31,7 +31,7 @@ uv run --no-project "$HOME/.claude/usage-guard/ug.py" doctor
 
 **다른 방법으로 설치하기**
 
-- 저장소를 내려받지 않고 바로 설치하려면: `uvx --from git+<저장소 주소> claude-usage-guard install`
+- 저장소를 내려받지 않고 바로 설치하려면: `uvx --from git+<저장소 주소> usage-guard install`
 - 항상 프록시를 쓰려면: 설치 명령 끝에 `--source proxy`
   (연결은 나중에 하려면 `--no-env`를 붙이고 `ug env on`으로 켭니다.)
 - 특정 프로젝트에서만 쓰려면: 설치 명령 끝에 `--project <프로젝트 폴더>`
