@@ -20,9 +20,11 @@ Windows, macOS, Linux(WSL 포함)를 지원하도록 만들었고([확인한 범
 
 **설치하기**
 
-아래 명령은 PowerShell, bash, zsh에서 똑같이 쓸 수 있습니다. 이 폴더에서 실행하세요.
+아래 명령은 PowerShell, bash, zsh에서 똑같이 쓸 수 있습니다.
 
 ```
+git clone https://github.com/su5468/usage-guard
+cd usage-guard
 uv run --no-project install.py
 uv run --no-project "$HOME/.claude/usage-guard/ug.py" doctor
 ```
@@ -31,7 +33,7 @@ uv run --no-project "$HOME/.claude/usage-guard/ug.py" doctor
 
 **다른 방법으로 설치하기**
 
-- 저장소를 내려받지 않고 바로 설치하려면: `uvx --from git+<저장소 주소> usage-guard install`
+- 저장소를 내려받지 않고 바로 설치하려면: `uvx --from git+https://github.com/su5468/usage-guard usage-guard install`
 - 항상 프록시를 쓰려면: 설치 명령 끝에 `--source proxy`
   (연결은 나중에 하려면 `--no-env`를 붙이고 `ug env on`으로 켭니다.)
 - 특정 프로젝트에서만 쓰려면: 설치 명령 끝에 `--project <프로젝트 폴더>`
