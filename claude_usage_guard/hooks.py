@@ -78,7 +78,19 @@ def _limit_text(ev: dict) -> str:
     return " / ".join(usage.summary_lines(ev)[:-1]) or "사용량 정보 없음"
 
 
+def _repair() -> bool:
+    """지워진 Python이나 uv를 가리키는 훅을 고칩니다. 실패해도 나머지 처리는 계속합니다."""
+    from . import installer
+    try:
+        return bool(installer.repair())
+    except Exception as exc:
+        from .logutil import get_logger
+        get_logger("hooks").warning("훅 경로 점검 오류: %r", exc)
+        return False
+
+
 def session_start(data: dict, now: float) -> None:
+    repaired = _repair()
     cfg, problems = config.load_checked()
     route.ensure_route(cfg)
     route.restore_proxy_if_wanted(cfg)
@@ -92,6 +104,8 @@ def session_start(data: dict, now: float) -> None:
     if age is not None and age > STALE_SECONDS:
         lines.append("주의: 기록이 오래되어 실제와 다를 수 있습니다. 곧 갱신됩니다.")
     lines += [f"주의: {p}" for p in problems]
+    if repaired:
+        lines.append("참고: 훅이 쓰던 Python이나 uv가 없어져서 새 경로로 고쳤습니다. 사용자에게도 알려 주세요.")
     if ev["level"] in INSTRUCTIONS:
         lines.append(f"지시: {INSTRUCTIONS[ev['level']]}")
     lines.append("긴 작업 계획이나 하위 에이전트 사용 전에는 usage-guard 스킬의 기준을 따르세요.")
@@ -116,6 +130,7 @@ def _new_notice(state: dict) -> str | None:
 
 
 def user_prompt(data: dict, now: float) -> None:
+    _repair()  # uv가 없어지면 session-start가 돌지 못하므로 여기서도 고칩니다.
     cfg, ev = _current(now)
     route.ensure_route(cfg)
     _refresh_if_due(cfg, ev, now)

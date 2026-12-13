@@ -58,11 +58,10 @@ def run() -> int:
         ok = len(found) == len(installer.HOOK_EVENTS)
         problems += 0 if ok else 1
         _line(ok, f"훅 {len(found)}/{len(installer.HOOK_EVENTS)}개 등록: {target}")
-        missing = {h["command"] for e, _, _ in installer.HOOK_EVENTS for g in hooks.get(e, [])
-                   for h in g.get("hooks", []) if installer._is_ours(h) and not Path(str(h.get("command"))).is_file()}
+        missing = {str(h.get("command")) for h in installer.broken_hooks(settings)}
         for command in sorted(missing):
             problems += 1
-            _line(False, f"훅이 쓰는 Python이 없어졌습니다: {command}. install.py를 다시 실행하세요.")
+            _line(False, f"훅이 쓰는 실행 파일이 없어졌습니다: {command}. 바로 고치기: {process.user_command('repair')}")
         base = (settings.get("env") or {}).get("ANTHROPIC_BASE_URL")
         if base and base.rstrip("/") == config.proxy_url(cfg):
             _line(True, f"ANTHROPIC_BASE_URL = {base} (이 상태에서는 Remote Control을 쓸 수 없음)")

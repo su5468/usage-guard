@@ -176,6 +176,13 @@ def cmd_doctor(a) -> int:
     return doctor.run()
 
 
+def cmd_repair(a) -> int:
+    from . import installer
+    fixed = installer.repair()
+    _print_lines([f"고침: {p}" for p in fixed] or ["고칠 것이 없습니다."])
+    return 0
+
+
 def cmd_hook(a) -> int:
     from . import hooks
     return hooks.run(a.event)
@@ -215,6 +222,8 @@ def build_parser() -> argparse.ArgumentParser:
     s.set_defaults(func=cmd_refresh)
 
     sub.add_parser("doctor", help="설치 상태 점검").set_defaults(func=cmd_doctor)
+
+    sub.add_parser("repair", help="없어진 Python이나 uv를 가리키는 훅 경로를 고침").set_defaults(func=cmd_repair)
 
     s = sub.add_parser("pause", help="중단 단계 차단을 잠시 해제")
     s.add_argument("minutes", type=int, nargs="?", default=30)

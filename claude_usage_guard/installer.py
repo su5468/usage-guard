@@ -107,16 +107,38 @@ def strip_our_hooks(settings: dict) -> dict:
     return settings
 
 
-def add_our_hooks(settings: dict, python: str, launcher: Path) -> dict:
+def _hook_command(arg: str, python: str, launcher: Path, uv: str | None) -> dict:
+    """훅 하나를 실행할 명령.
+
+    자주 도는 훅은 Python을 직접 불러 빠르게 끝냅니다. 세션 시작 훅만 uv를 거칩니다.
+    그래서 적어 둔 Python이 지워져도 이 훅은 실행되고, 나머지 훅의 경로를 고칩니다 (repair).
+    """
+    tail = [str(launcher), "hook", arg]
+    if uv and arg == "session-start":
+        # --directory: 프로젝트의 .venv를 쓰지 않게 합니다. 같은 Python으로 만든 .venv는 함께 깨집니다.
+        # --python: 프로젝트의 .python-version을 따르지 않게 합니다.
+        # --no-python-downloads: 이미 있는 Python만 씁니다. 훅이 몰래 내려받지 않습니다.
+        return {"command": uv, "args": ["run", "--quiet", "--no-project", "--directory", str(launcher.parent),
+                                        "--python", ">=3.8", "--no-python-downloads", *tail],
+                "timeout": 20}
+    return {"command": python, "args": tail, "timeout": 20}  # 프록시 재시작이나 주소 복원을 기다릴 수 있게
+
+
+def broken_hooks(settings: dict) -> list[dict]:
+    """실행 파일(Python이나 uv)이 없어져서 돌지 못하는 우리 훅."""
+    hooks = settings.get("hooks")
+    if not isinstance(hooks, dict):
+        return []
+    return [h for event, _, _ in HOOK_EVENTS for g in hooks.get(event) or [] if isinstance(g, dict)
+            for h in g.get("hooks") or []
+            if isinstance(h, dict) and _is_ours(h) and not Path(str(h.get("command"))).is_file()]
+
+
+def add_our_hooks(settings: dict, python: str, launcher: Path, uv: str | None = None) -> dict:
     strip_our_hooks(settings)
     hooks = settings.setdefault("hooks", {})
     for event, arg, matcher in HOOK_EVENTS:
-        entry = {
-            "type": "command",
-            "command": python,
-            "args": [str(launcher), "hook", arg],
-            "timeout": 20,  # 프록시 재시작이나 주소 복원을 기다릴 수 있게
-        }
+        entry = {"type": "command", **_hook_command(arg, python, launcher, uv)}
         group: dict = {"hooks": [entry]}
         if matcher is not None:
             group = {"matcher": matcher, **group}
@@ -233,7 +255,7 @@ def install(project: Path | None = None, set_env: bool = True, autostart: bool =
     config.save(cfg)
 
     python = process.stable_python()
-    add_our_hooks(settings, python, launcher)
+    add_our_hooks(settings, python, launcher, process.find_uv())
     if use_proxy and set_env:
         set_base_url(settings, ours)
     save_settings(settings_path, settings)
@@ -261,8 +283,7 @@ def install(project: Path | None = None, set_env: bool = True, autostart: bool =
                         "옛 프록시가 켜져 있다면 로그아웃하거나 제거할 때 꺼집니다.")
 
     # 3) 스킬
-    skills_root = paths.project_skills_dir(project) if project else paths.user_skills_dir()
-    skill_dir = skills_root / SKILL_NAME
+    skill_dir = _skill_dir(settings_path)
     skill_dir.mkdir(parents=True, exist_ok=True)
     (skill_dir / "SKILL.md").write_text(render_skill(cfg, python, launcher), encoding="utf-8")
     msgs.append(f"스킬 설치: {skill_dir}")
@@ -300,6 +321,44 @@ def _settings_targets(project: Path | None) -> list[Path]:
     cfg = config.load()
     files = [Path(p) for p in cfg.get("settings_files") or []]
     return files or [paths.user_settings_file()]
+
+
+def _skill_dir(settings_path: Path) -> Path:
+    if settings_path.name == "settings.local.json":
+        return paths.project_skills_dir(settings_path.parent.parent) / SKILL_NAME
+    return paths.user_skills_dir() / SKILL_NAME
+
+
+def repair() -> list[str]:
+    """없어진 Python이나 uv를 가리키는 훅, 스킬, 자동 시작을 지금 실행 중인 Python으로 고칩니다.
+
+    고친 설정 파일 목록을 돌려줍니다. 고칠 것이 없으면 아무것도 쓰지 않습니다.
+    """
+    cfg = config.load()
+    python, launcher = process.stable_python(), paths.launcher_file()
+    fixed = []
+    for path in _settings_targets(None):
+        try:
+            settings = load_settings(path)
+            broken = broken_hooks(settings)
+            if not broken:
+                continue
+            for hook in broken:
+                hook.update(_hook_command(str(hook["args"][-1]), python, launcher, process.find_uv()))
+            # 스킬을 먼저 고칩니다. 중간에 실패하면 훅이 깨진 채로 남아 다음에 다시 시도합니다.
+            skill = _skill_dir(path) / "SKILL.md"
+            if skill.exists():
+                skill.write_text(render_skill(cfg, python, launcher), encoding="utf-8")
+            auto = paths.autostart_file()
+            if auto and auto.exists():
+                write_autostart(launcher)
+            save_settings(path, settings)
+        except (SystemExit, OSError, LookupError) as exc:
+            from .logutil import get_logger
+            get_logger("hooks").warning("훅 경로를 고치지 못함 (%s): %s", path, exc)
+            continue
+        fixed.append(str(path))
+    return fixed
 
 
 def set_env(enabled: bool, project: Path | None = None) -> list[str]:
@@ -341,9 +400,7 @@ def uninstall(project: Path | None = None, purge: bool = False) -> list[str]:
         save_settings(path, settings)
         msgs.append(f"설정에서 제거: {path}")
 
-        root = path.parent.parent if path.name == "settings.local.json" else None
-        skills_root = paths.project_skills_dir(root) if root else paths.user_skills_dir()
-        skill_dir = skills_root / SKILL_NAME
+        skill_dir = _skill_dir(path)
         if (skill_dir / "SKILL.md").exists():
             shutil.rmtree(skill_dir, ignore_errors=True)
             msgs.append(f"스킬 제거: {skill_dir}")

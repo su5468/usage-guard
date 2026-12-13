@@ -728,6 +728,85 @@ class PortabilityTests(unittest.TestCase):
         installer.uninstall()
 
 
+class RepairTests(unittest.TestCase):
+    """훅에 적어 둔 Python이나 uv가 지워졌을 때."""
+
+    def setUp(self):
+        shutil.rmtree(paths.claude_dir(), ignore_errors=True)
+        self.uv = os.path.join(TMP, "bin", "uv")
+        os.makedirs(os.path.dirname(self.uv), exist_ok=True)
+        Path(self.uv).touch()
+        patcher = mock.patch.object(process, "find_uv", lambda: self.uv if os.path.exists(self.uv) else None)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.addCleanup(installer.uninstall)
+        self.gone = os.path.join(TMP, "gone", "python")
+
+    def _install(self):
+        with mock.patch.object(process, "stable_python", lambda: self.gone):
+            installer.install(autostart=False, start=False)
+
+    def _settings(self):
+        return json.loads(paths.user_settings_file().read_text(encoding="utf-8"))
+
+    def _commands(self):
+        return {e: g[-1]["hooks"][0]["command"] for e, g in self._settings()["hooks"].items()}
+
+    def test_only_session_start_uses_uv(self):
+        self._install()
+        commands = self._commands()
+        self.assertEqual(commands.pop("SessionStart"), self.uv)
+        args = self._settings()["hooks"]["SessionStart"][0]["hooks"][0]["args"]
+        self.assertEqual(args[args.index("--directory") + 1], str(paths.guard_dir()))
+        self.assertEqual(args[args.index("--python") + 1], ">=3.8")
+        self.assertIn("--no-python-downloads", args)
+        self.assertEqual(set(commands.values()), {self.gone})
+        installer.install(autostart=False, start=False)
+        self.assertEqual({e: len(g) for e, g in self._settings()["hooks"].items()},
+                         {e: 1 for e, _, _ in installer.HOOK_EVENTS})
+
+    def test_missing_python_is_repaired(self):
+        self._install()
+        settings = self._settings()
+        settings["model"] = "opus"
+        settings["hooks"]["PreToolUse"].insert(0, {"hooks": [{"type": "command", "command": "nonexistent-tool"}]})
+        del settings["hooks"]["PostToolUse"]  # 사용자가 일부러 지운 훅은 되살리지 않습니다.
+        paths.user_settings_file().write_text(json.dumps(settings), encoding="utf-8")
+        self.assertEqual(installer.repair(), [str(paths.user_settings_file())])
+        after = self._settings()
+        self.assertEqual(after["model"], "opus")
+        self.assertEqual(after["hooks"]["PreToolUse"][0], settings["hooks"]["PreToolUse"][0])
+        self.assertNotIn("PostToolUse", after["hooks"])
+        good = process.stable_python()
+        self.assertEqual(self._commands(), {"SessionStart": self.uv, "UserPromptSubmit": good, "PreToolUse": good})
+        skill = (paths.user_skills_dir() / "usage-guard" / "SKILL.md").read_text(encoding="utf-8")
+        self.assertIn(installer._fwd(good), skill)
+        self.assertNotIn(installer._fwd(self.gone), skill)
+        before = paths.user_settings_file().stat().st_mtime_ns
+        self.assertEqual(installer.repair(), [])
+        self.assertEqual(paths.user_settings_file().stat().st_mtime_ns, before, "고칠 것이 없으면 쓰지 않습니다")
+
+    def test_missing_uv_is_repaired(self):
+        installer.install(autostart=False, start=False)
+        os.unlink(self.uv)
+        self.assertTrue(installer.repair())
+        self.assertEqual(set(self._commands().values()), {process.stable_python()})
+
+    def test_session_start_hook_repairs_and_reports(self):
+        self._install()
+        out = subprocess.run([sys.executable, str(paths.launcher_file()), "hook", "session-start"],
+                             input=b"{}", capture_output=True, timeout=60)
+        self.assertIn("새 경로로 고쳤습니다", json.loads(out.stdout)["hookSpecificOutput"]["additionalContext"])
+        self.assertNotIn(self.gone, self._commands().values())
+
+    def test_broken_settings_are_left_alone(self):
+        self._install()
+        paths.user_settings_file().write_text("{ broken", encoding="utf-8")
+        self.assertEqual(installer.repair(), [])
+        self.assertEqual(paths.user_settings_file().read_text(encoding="utf-8"), "{ broken")
+        paths.user_settings_file().write_text("{}", encoding="utf-8")
+
+
 class StablePythonTests(unittest.TestCase):
     def _stable(self, executable, base=None):
         with mock.patch.object(sys, "executable", str(executable)), \

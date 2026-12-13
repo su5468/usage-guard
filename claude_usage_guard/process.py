@@ -6,6 +6,7 @@ import json
 import os
 import re
 import shlex
+import shutil
 import socket
 import subprocess
 import sys
@@ -53,6 +54,21 @@ def stable_python() -> str:
             linked = folder.with_name(match.group(1) + match.group(2)) / exe.relative_to(folder)
             return str(linked if linked.exists() else exe)
     return str(exe)
+
+
+def find_uv() -> str | None:
+    """훅에 적어 둘 uv 경로. 없으면 None.
+
+    Homebrew의 uv는 실제 경로가 버전마다 바뀌므로, 바뀌지 않는 PATH의 링크를 먼저 씁니다.
+    가상환경에 설치된 uv는 지워질 수 있어 쓰지 않습니다.
+    """
+    for found in (shutil.which("uv"), os.environ.get("UV")):
+        if not found:
+            continue
+        exe = Path(os.path.abspath(found))
+        if exe.is_file() and not (exe.parent.parent / "pyvenv.cfg").exists():
+            return str(exe)
+    return None
 
 
 TERMINAL = "PowerShell" if os.name == "nt" else "터미널"
