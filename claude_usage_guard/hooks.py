@@ -1,6 +1,7 @@
 """Claude Code 훅 처리.
 
 - session-start : 세션 시작 때 현재 사용량을 Claude에게 알려 줍니다.
+- user-prompt   : 메시지를 보내기 직전, 꺼진 프록시로 요청이 가지 않게 연결 경로를 점검합니다.
 - post-tool     : 도구를 쓴 뒤, 단계가 올라갔을 때만 한 번 지시를 끼워 넣습니다.
 - pre-tool      : 중단 단계면 도구 실행을 막습니다 (hard_stop 설정 시).
 
@@ -11,12 +12,12 @@ stdout에는 Claude Code가 읽을 JSON 하나만 씁니다.
 from __future__ import annotations
 
 import json
+import os
 import sys
 import time
 
-from . import config, paths, usage
+from . import config, paths, route, usage
 from .fsutil import atomic_write_json, read_json
-from .logutil import get_logger
 
 STALE_SECONDS = 30 * 60
 
@@ -78,11 +79,19 @@ def _limit_text(ev: dict) -> str:
 
 
 def session_start(data: dict, now: float) -> None:
+    cfg, problems = config.load_checked()
+    route.ensure_route(cfg)
+    route.restore_proxy_if_wanted(cfg)
     cfg, ev = _current(now)
+    if route.poll_due(cfg, ev["level"], now):
+        route.refresh(cfg, timeout=min(6, cfg["poll"]["timeout_seconds"]))
+        now = time.time()
+        cfg, ev = _current(now)
     lines = ["[usage-guard] 현재 Claude 요금제 사용량"] + usage.summary_lines(ev, now)
     age = ev.get("age_seconds")
     if age is not None and age > STALE_SECONDS:
-        lines.append("주의: 기록이 오래되어 실제와 다를 수 있습니다. 첫 응답 이후 갱신됩니다.")
+        lines.append("주의: 기록이 오래되어 실제와 다를 수 있습니다. 곧 갱신됩니다.")
+    lines += [f"주의: {p}" for p in problems]
     if ev["level"] in INSTRUCTIONS:
         lines.append(f"지시: {INSTRUCTIONS[ev['level']]}")
     lines.append("긴 작업 계획이나 하위 에이전트 사용 전에는 usage-guard 스킬의 기준을 따르세요.")
@@ -90,36 +99,72 @@ def session_start(data: dict, now: float) -> None:
     _cleanup_old_state(now)
 
 
+def _refresh_if_due(cfg: dict, ev: dict, now: float) -> None:
+    if route.poll_due(cfg, ev["level"], now):
+        route.spawn_refresh()
+
+
+def _new_notice(state: dict) -> str | None:
+    """이 세션에 아직 알리지 않은 경로 전환 소식. 하루 지난 소식은 알리지 않습니다."""
+    notice = route.read_state().get("notice")
+    if not isinstance(notice, dict) or notice.get("id") == state.get("notice"):
+        return None
+    if time.time() - float(notice.get("id") or 0) > 86400:
+        return None
+    state["notice"] = notice.get("id")
+    return f"[usage-guard] {notice.get('text')} 사용자에게도 알려 주세요."
+
+
+def user_prompt(data: dict, now: float) -> None:
+    cfg, ev = _current(now)
+    route.ensure_route(cfg)
+    _refresh_if_due(cfg, ev, now)
+    state_path = _state_path(str(data.get("session_id") or "default"))
+    state = read_json(state_path) or {}
+    text = _new_notice(state)
+    if text:
+        atomic_write_json(state_path, {**state, "updated_epoch": now})
+        _context("UserPromptSubmit", text)
+
+
 def post_tool(data: dict, now: float) -> None:
     cfg, ev = _current(now)
+    route.ensure_route(cfg)
+    _refresh_if_due(cfg, ev, now)
     level = ev["level"]
-    if level == "unknown":
-        return
     state_path = _state_path(str(data.get("session_id") or "default"))
     state = read_json(state_path) or {}
     last = state.get("notified", "ok")
-    if usage.RANK[level] > usage.RANK.get(last, 0):
-        text = (
+    notice = _new_notice(state)
+    texts = [notice] if notice else []
+    if level == "unknown":
+        level = last
+    elif usage.RANK[level] > usage.RANK.get(last, 0):
+        texts.append(
             f"[usage-guard] 사용량 단계가 '{level}'({usage.LEVEL_LABEL[level]})로 올라갔습니다. "
             f"{_limit_text(ev)}\n지시: {INSTRUCTIONS[level]}"
         )
-        _context("PostToolUse", text)
-    if level != last:
+    if texts:
+        _context("PostToolUse", "\n".join(texts))
+    if level != last or notice:
         # 초기화로 단계가 내려가면 기록만 갱신해서, 다시 올라갈 때 또 알려 줍니다.
-        atomic_write_json(state_path, {"notified": level, "updated_epoch": now})
+        atomic_write_json(state_path, {**state, "notified": level, "updated_epoch": now})
 
 
 def pre_tool(data: dict, now: float) -> None:
     cfg, ev = _current(now)
+    if ev["level"] == "stop":
+        _refresh_if_due(cfg, ev, now)  # 막힌 동안에는 post-tool이 돌지 않으므로 여기서 갱신합니다.
     if ev["level"] != "stop" or not cfg.get("hard_stop", True) or _paused(now):
         return
     if str(data.get("tool_name") or "") in set(cfg.get("stop_allow_tools") or []):
         return
-    launcher = paths.launcher_file()
+    from . import process
+
     reason = (
         f"[usage-guard] 사용량이 중단 기준을 넘어 도구 실행을 막았습니다. {_limit_text(ev)}. "
         "작업을 멈추고 지금까지 한 일과 남은 일을 사용자에게 보고하세요. "
-        f"사용자가 계속하려면 터미널에서 python \"{launcher}\" pause 30 을 실행하면 30분간 해제됩니다."
+        f"사용자가 계속하려면 PowerShell에서 {process.user_command('pause 30')} 을 실행하면 30분간 해제됩니다."
     )
     _emit({"hookSpecificOutput": {
         "hookEventName": "PreToolUse",
@@ -137,15 +182,16 @@ def _cleanup_old_state(now: float, max_age: float = 7 * 24 * 3600) -> None:
         pass
 
 
-HANDLERS = {"session-start": session_start, "post-tool": post_tool, "pre-tool": pre_tool}
+HANDLERS = {"session-start": session_start, "user-prompt": user_prompt, "post-tool": post_tool, "pre-tool": pre_tool}
 
 
 def run(event: str) -> int:
     handler = HANDLERS.get(event)
-    if handler is None:
+    if handler is None or os.environ.get("CLAUDE_USAGE_GUARD_CHILD"):
         return 0
     try:
         handler(_read_input(), time.time())
     except Exception as exc:  # 어떤 경우에도 Claude Code를 막지 않습니다.
+        from .logutil import get_logger  # logging은 느려서 오류가 났을 때만 불러옵니다.
         get_logger("hooks").warning("훅 %s 오류: %r", event, exc)
     return 0

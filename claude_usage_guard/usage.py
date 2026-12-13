@@ -11,6 +11,7 @@ Claude 구독 로그인으로 보낸 요청의 응답에는 이런 헤더가 붙
 
 from __future__ import annotations
 
+import math
 import time
 from datetime import datetime
 from typing import Iterable, Mapping
@@ -21,6 +22,8 @@ from .fsutil import atomic_write_json, read_json
 PREFIX = "anthropic-ratelimit-"
 WINDOWS = (("five_hour", "5h"), ("seven_day", "7d"))
 LEVELS = ("ok", "warn", "wrapup", "stop")
+REJECTED = ("rejected", "rate_limited", "blocked")
+REJECTED_MAX_AGE = 5 * 3600  # 초기화 시각을 모를 때 거부 상태를 믿는 최대 시간
 RANK = {"unknown": -1, "ok": 0, "warn": 1, "wrapup": 2, "stop": 3}
 WINDOW_LABEL = {"five_hour": "5시간", "seven_day": "7일"}
 LEVEL_LABEL = {"unknown": "데이터 없음", "ok": "정상", "warn": "주의", "wrapup": "마무리", "stop": "중단"}
@@ -28,9 +31,10 @@ LEVEL_LABEL = {"unknown": "데이터 없음", "ok": "정상", "warn": "주의", 
 
 def _float(value) -> float | None:
     try:
-        return float(value)
+        number = float(value)
     except (TypeError, ValueError):
         return None
+    return number if math.isfinite(number) else None
 
 
 def _int(value) -> int | None:
@@ -48,8 +52,10 @@ def extract(headers: Iterable[tuple[str, str]] | Mapping[str, str]) -> dict | No
     snap: dict = {
         "updated_at": datetime.now().astimezone().isoformat(timespec="seconds"),
         "updated_epoch": time.time(),
+        "source": "proxy",
         "status": raw.get(PREFIX + "unified-status"),
         "representative_claim": raw.get(PREFIX + "unified-representative-claim"),
+        "resets_at": _int(raw.get(PREFIX + "unified-reset")),
         "windows": {},
         "raw": raw,
     }
@@ -96,11 +102,28 @@ def _level_for(pct: float, thresholds: Mapping[str, float]) -> str:
     return level
 
 
+def _still_rejected(snap: dict, now: float) -> bool:
+    """서버가 막았다고 알려 줬고, 그 한도가 아직 초기화되지 않았는지."""
+    if str(snap.get("status") or "").lower() not in REJECTED:
+        return False
+    windows = snap.get("windows") or {}
+    claimed = windows.get(snap.get("representative_claim")) or {}
+    resets_at = _float(snap.get("resets_at")) or _float(claimed.get("resets_at"))
+    if resets_at is None:
+        resets_at = max((_float(w.get("resets_at")) or 0.0 for w in windows.values()), default=0.0)
+    if resets_at:
+        return now < resets_at
+    return now - (_float(snap.get("updated_epoch")) or 0.0) < REJECTED_MAX_AGE
+
+
 def evaluate(snap: dict | None, cfg: dict, now: float | None = None) -> dict:
     """기록된 사용량을 기준과 비교해 단계를 정합니다."""
     now = time.time() if now is None else now
     result: dict = {"level": "unknown", "windows": {}, "age_seconds": None, "status": None}
-    if not snap or not snap.get("windows"):
+    if not snap:
+        return result
+    rejected = _still_rejected(snap, now)
+    if not snap.get("windows") and not rejected:
         return result
 
     result["status"] = snap.get("status")
@@ -108,7 +131,7 @@ def evaluate(snap: dict | None, cfg: dict, now: float | None = None) -> dict:
         result["age_seconds"] = int(now - float(snap["updated_epoch"]))
 
     overall = "ok"
-    for key, window in snap["windows"].items():
+    for key, window in (snap.get("windows") or {}).items():
         pct = float(window.get("used_percentage") or 0.0)
         resets_at = window.get("resets_at")
         reset_passed = bool(resets_at and now >= float(resets_at))
@@ -126,8 +149,8 @@ def evaluate(snap: dict | None, cfg: dict, now: float | None = None) -> dict:
         if RANK[level] > RANK[overall]:
             overall = level
 
-    # 서버가 이미 막았다고 알려 주면 그대로 따릅니다.
-    if str(snap.get("status") or "").lower() in ("rejected", "rate_limited", "blocked"):
+    # 서버가 이미 막았다고 알려 주면 초기화될 때까지 그대로 따릅니다.
+    if rejected:
         overall = "stop"
     result["level"] = overall
     return result

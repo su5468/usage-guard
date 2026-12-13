@@ -2,10 +2,10 @@
 
 설치가 하는 일:
   1. 이 패키지를 %USERPROFILE%\\.claude\\usage-guard\\lib 로 복사하고 런처(ug.py)를 만듭니다.
-  2. Claude Code 설정 파일에 훅 3개와 ANTHROPIC_BASE_URL을 넣습니다 (바꾸기 전에 백업).
+  2. Claude Code 설정 파일에 훅 4개를 넣습니다 (바꾸기 전에 백업).
   3. usage-guard 스킬을 설치합니다.
-  4. Windows 로그인 때 프록시가 자동으로 켜지도록 시작프로그램에 등록합니다.
-  5. 프록시를 백그라운드로 켭니다.
+  4. 사용량을 한 번 조회해 봅니다.
+source가 proxy일 때는 4 대신 ANTHROPIC_BASE_URL을 넣고, 시작프로그램에 등록하고, 프록시를 켭니다.
 """
 
 from __future__ import annotations
@@ -13,7 +13,6 @@ from __future__ import annotations
 import json
 import os
 import shutil
-import sys
 import time
 from pathlib import Path
 
@@ -24,6 +23,7 @@ PKG_DIR = Path(__file__).resolve().parent
 SKILL_NAME = "usage-guard"
 HOOK_EVENTS = (
     ("SessionStart", "session-start", None),
+    ("UserPromptSubmit", "user-prompt", None),
     ("PreToolUse", "pre-tool", "*"),
     ("PostToolUse", "post-tool", "*"),
 )
@@ -34,6 +34,12 @@ import os
 import sys
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "lib"))
+
+if len(sys.argv) == 3 and sys.argv[1] == "hook":
+    # 훅은 도구를 쓸 때마다 실행되므로 명령줄 해석을 건너뛰어 빨리 끝냅니다.
+    from claude_usage_guard.hooks import run  # noqa: E402
+    sys.exit(run(sys.argv[2]))
+
 from claude_usage_guard.cli import main  # noqa: E402
 
 sys.exit(main())
@@ -50,7 +56,7 @@ def _fwd(p: Path | str) -> str:
 def _is_ours(hook: dict) -> bool:
     parts = [str(hook.get("command", ""))] + [str(a) for a in hook.get("args", []) or []]
     joined = " ".join(_fwd(x) for x in parts)
-    return "usage-guard/ug.py" in joined or "claude_usage_guard" in joined
+    return _fwd(paths.launcher_file()) in joined or "usage-guard/ug.py" in joined or "claude_usage_guard" in joined
 
 
 def load_settings(path: Path) -> dict:
@@ -109,7 +115,7 @@ def add_our_hooks(settings: dict, python: str, launcher: Path) -> dict:
             "type": "command",
             "command": python,
             "args": [str(launcher), "hook", arg],
-            "timeout": 10,
+            "timeout": 20,  # 프록시 재시작이나 주소 복원을 기다릴 수 있게
         }
         group: dict = {"hooks": [entry]}
         if matcher is not None:
@@ -168,8 +174,12 @@ def write_autostart(launcher: Path) -> Path | None:
 # ---------------------------------------------------------------- 설치
 
 def install(project: Path | None = None, set_env: bool = True, autostart: bool = True,
-            start: bool = True, port: int | None = None) -> list[str]:
+            start: bool = True, port: int | None = None, source: str | None = None) -> list[str]:
+    from . import route
+
     msgs: list[str] = []
+    had_config = paths.config_file().exists()
+    cfg = config.load_for_update()  # 문제가 있으면 아무것도 바꾸기 전에 멈춥니다.
     gdir = paths.guard_dir()
     gdir.mkdir(parents=True, exist_ok=True)
 
@@ -185,32 +195,67 @@ def install(project: Path | None = None, set_env: bool = True, autostart: bool =
 
     # 2) 설정
     settings_path = paths.project_settings_file(project) if project else paths.user_settings_file()
-    cfg = config.load()
+    own_ports = set(cfg.get("own_ports") or [])
+    if had_config:
+        own_ports.add(cfg["port"])
+    old_port = cfg["port"]
     if port:
         cfg["port"] = port
+    if source:
+        cfg["source"] = source
+    use_proxy = cfg["source"] == "proxy"
     ours = config.proxy_url(cfg)
+    cfg["own_ports"] = sorted(own_ports)
+    # 예전 버전에서 포트를 바꾸며 자기 자신(옛 주소)을 가리키게 된 설정을 바로잡습니다.
+    if config.is_own_url(cfg, cfg["upstream"]):
+        cfg["upstream"] = config.DEFAULTS["upstream"]
+        msgs.append("프록시의 예전 주소를 가리키던 upstream을 기본값으로 바로잡았습니다.")
+    if config.is_own_url(cfg, cfg.get("previous_base_url")):
+        cfg["previous_base_url"] = None
     settings = load_settings(settings_path)
     existing = (settings.get("env") or {}).get("ANTHROPIC_BASE_URL")
     from_os = os.environ.get("ANTHROPIC_BASE_URL")
     default_upstream = config.DEFAULTS["upstream"]
     for candidate in (existing, from_os):
-        if candidate and candidate.rstrip("/") not in (ours, default_upstream):
+        if candidate and candidate.rstrip("/") != default_upstream and not config.is_own_url(cfg, candidate):
             # 이미 다른 게이트웨이를 쓰고 있었다면 그 뒤에 이어 붙입니다.
-            cfg["upstream"] = candidate.rstrip("/")
+            cfg["upstream"] = cfg["upstream_from_env"] = candidate.rstrip("/")
             cfg["previous_base_url"] = candidate if candidate == existing else cfg.get("previous_base_url")
             msgs.append(f"기존 ANTHROPIC_BASE_URL({candidate})을 프록시의 다음 단계로 연결했습니다.")
             break
     scopes = set(cfg.get("settings_files") or [])
     scopes.add(str(settings_path))
     cfg["settings_files"] = sorted(scopes)
+    cfg["own_ports"] = sorted(own_ports | {cfg["port"]})
     config.save(cfg)
 
-    python = sys.executable
+    python = process.stable_python()
     add_our_hooks(settings, python, launcher)
-    if set_env:
+    if use_proxy and set_env:
         set_base_url(settings, ours)
     save_settings(settings_path, settings)
-    msgs.append(f"Claude Code 설정 수정: {settings_path}" + (" (ANTHROPIC_BASE_URL 포함)" if set_env else " (훅만, ANTHROPIC_BASE_URL 제외)"))
+    if not use_proxy:
+        route.to_direct(cfg)  # 예전에 프록시를 쓰던 설정이면 원래 주소로 되돌립니다.
+    route.update_state(active="poll", failures=0, last_attempt=0, last_error=None, reverted=False, notice=None)
+    msgs.append(f"Claude Code 설정 수정: {settings_path}"
+                + (" (훅, ANTHROPIC_BASE_URL)" if use_proxy and set_env else " (훅만)"))
+
+    if use_proxy and cfg["port"] != old_port:
+        # 다른 범위(프로젝트별 설치 등)에 남은 옛 주소도 새 포트로 맞춥니다.
+        for other in (Path(p) for p in scopes if p != str(settings_path)):
+            if not other.exists():
+                continue
+            try:
+                data = load_settings(other)
+            except SystemExit as exc:
+                msgs.append(f"경고: 옛 포트 주소를 확인하지 못했습니다. {exc}")
+                continue
+            if config.is_own_url(cfg, (data.get("env") or {}).get("ANTHROPIC_BASE_URL")):
+                save_settings(other, set_base_url(data, ours))
+                msgs.append(f"옛 포트 주소를 새 포트로 변경: {other}")
+        if had_config:
+            msgs.append(f"이미 열려 있던 세션은 옛 포트({old_port})를 쓰므로 다시 여세요. "
+                        "옛 프록시가 켜져 있다면 로그아웃하거나 제거할 때 꺼집니다.")
 
     # 3) 스킬
     skills_root = paths.project_skills_dir(project) if project else paths.user_skills_dir()
@@ -218,6 +263,16 @@ def install(project: Path | None = None, set_env: bool = True, autostart: bool =
     skill_dir.mkdir(parents=True, exist_ok=True)
     (skill_dir / "SKILL.md").write_text(render_skill(cfg, python, launcher), encoding="utf-8")
     msgs.append(f"스킬 설치: {skill_dir}")
+
+    if not use_proxy:
+        auto = paths.autostart_file()
+        if autostart and auto and auto.exists():
+            auto.unlink()
+            msgs.append(f"자동 시작 해제 (평소에는 프록시를 쓰지 않음): {auto}")
+        if start:
+            ok, text = route.refresh(cfg)
+            msgs.append("사용량 조회: " + ("성공" if ok else f"실패 - {text}"))
+        return msgs
 
     # 4) 자동 시작
     if autostart:
@@ -245,23 +300,29 @@ def _settings_targets(project: Path | None) -> list[Path]:
 
 
 def set_env(enabled: bool, project: Path | None = None) -> list[str]:
-    cfg = config.load()
+    from . import route
+
+    cfg = config.load_for_update()
     msgs = []
     for path in _settings_targets(project):
         settings = load_settings(path)
         if enabled:
             set_base_url(settings, config.proxy_url(cfg))
-        else:
-            set_base_url(settings, cfg.get("previous_base_url"))
+        elif config.is_own_url(cfg, route.base_url_in(settings)):
+            # 지우면 이미 열린 세션에는 반영되지 않으므로 원래 주소를 적습니다.
+            set_base_url(settings, route.direct_url(cfg))
         save_settings(path, settings)
         msgs.append(f"{'켬' if enabled else '끔'}: {path}")
+    route.update_state(reverted=False, active="poll", direct_written=not enabled)
     if not enabled:
-        msgs.append("새로 여는 Claude Code 세션부터 프록시를 거치지 않습니다 (훅과 스킬은 그대로).")
+        msgs.append("프록시를 거치지 않습니다. 열려 있는 세션에도 다음 메시지부터 적용됩니다 (훅과 스킬은 그대로).")
     return msgs
 
 
 def uninstall(project: Path | None = None, purge: bool = False) -> list[str]:
-    cfg = config.load()
+    from . import route
+
+    cfg = config.load_for_update()
     msgs = []
     for path in _settings_targets(project):
         if not path.exists():
@@ -269,7 +330,10 @@ def uninstall(project: Path | None = None, purge: bool = False) -> list[str]:
         settings = load_settings(path)
         strip_our_hooks(settings)
         current = (settings.get("env") or {}).get("ANTHROPIC_BASE_URL")
-        if current and current.rstrip("/") == config.proxy_url(cfg):
+        via_proxy = config.is_own_url(cfg, current)
+        if via_proxy:
+            msgs.append("프록시를 거치던 Claude Code 세션은 연결이 끊기므로 다시 여세요.")
+        if via_proxy or (route.read_state().get("direct_written") and current == route.direct_url(cfg)):
             set_base_url(settings, cfg.get("previous_base_url"))
         save_settings(path, settings)
         msgs.append(f"설정에서 제거: {path}")
@@ -288,11 +352,21 @@ def uninstall(project: Path | None = None, purge: bool = False) -> list[str]:
             msgs.append(f"자동 시작 해제: {target}")
         ok, text = process.stop(cfg)
         msgs.append(f"프록시: {text}")
+        for old in cfg.get("own_ports") or []:
+            old_cfg = {**cfg, "port": old}
+            if old != cfg["port"] and process.health(old_cfg, timeout=0.5):
+                msgs.append(f"옛 포트({old}) 프록시: {process.stop(old_cfg)[1]}")
         if purge:
             shutil.rmtree(paths.guard_dir(), ignore_errors=True)
             msgs.append(f"데이터 삭제: {paths.guard_dir()}")
         else:
+            route.update_state(direct_written=False, active="poll", notice=None)
             cfg["settings_files"] = []
+            # 되돌려 준 게이트웨이 주소를 남겨 두면 다음 설치 때 되살아나므로 지웁니다.
+            restored = (cfg.get("upstream_from_env"), (cfg.get("previous_base_url") or "").rstrip("/"))
+            if cfg["upstream"] in restored:
+                cfg["upstream"] = config.DEFAULTS["upstream"]
+            cfg["upstream_from_env"] = cfg["previous_base_url"] = None
             config.save(cfg)
             msgs.append(f"기록과 설정은 남겨 두었습니다: {paths.guard_dir()} (지우려면 --purge)")
     else:

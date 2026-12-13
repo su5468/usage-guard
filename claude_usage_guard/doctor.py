@@ -7,7 +7,7 @@ import sys
 import time
 from pathlib import Path
 
-from . import config, installer, paths, process, usage
+from . import config, installer, paths, poller, process, route, usage
 
 
 def _line(ok: bool | None, text: str) -> None:
@@ -16,11 +16,32 @@ def _line(ok: bool | None, text: str) -> None:
 
 
 def run() -> int:
-    cfg = config.load()
+    cfg, config_problems = config.load_checked()
     problems = 0
 
     _line(sys.version_info >= (3, 8), f"Python {sys.version.split()[0]} ({sys.executable})")
     _line(paths.launcher_file().exists(), f"런처: {paths.launcher_file()}")
+
+    for text in config_problems:
+        _line(False, text)
+        problems += 1
+
+    stable = process.stable_python()
+    if stable != sys.executable:
+        _line(None, f"훅에 쓰는 Python: {stable}")
+
+    # 사용량 조회
+    state = route.read_state()
+    fallback = state.get("active") == "proxy"
+    need_proxy = cfg["source"] == "proxy" or fallback
+    _line(None, f"방식: {cfg['source']}" + (" (조회 실패로 프록시 사용 중)" if fallback else ""))
+    if cfg["source"] != "proxy":
+        try:
+            poller.poll(cfg, cfg["poll"]["timeout_seconds"])
+            _line(True, f"사용량 조회 성공 ({poller.find_claude(cfg)})")
+        except (poller.PollError, OSError) as exc:
+            _line(False, f"사용량 조회 실패: {exc}")
+            problems += 1
 
     # 설정 파일
     targets = [p for p in (cfg.get("settings_files") or [])] or [str(paths.user_settings_file())]
@@ -32,14 +53,22 @@ def run() -> int:
             problems += 1
             continue
         hooks = settings.get("hooks") or {}
-        found = [e for e in ("SessionStart", "PreToolUse", "PostToolUse")
+        found = [e for e, _, _ in installer.HOOK_EVENTS
                  if any(installer._is_ours(h) for g in hooks.get(e, []) for h in g.get("hooks", []))]
-        ok = len(found) == 3
+        ok = len(found) == len(installer.HOOK_EVENTS)
         problems += 0 if ok else 1
-        _line(ok, f"훅 {len(found)}/3개 등록: {target}")
+        _line(ok, f"훅 {len(found)}/{len(installer.HOOK_EVENTS)}개 등록: {target}")
+        missing = {h["command"] for e, _, _ in installer.HOOK_EVENTS for g in hooks.get(e, [])
+                   for h in g.get("hooks", []) if installer._is_ours(h) and not Path(str(h.get("command"))).is_file()}
+        for command in sorted(missing):
+            problems += 1
+            _line(False, f"훅이 쓰는 Python이 없어졌습니다: {command}. install.py를 다시 실행하세요.")
         base = (settings.get("env") or {}).get("ANTHROPIC_BASE_URL")
         if base and base.rstrip("/") == config.proxy_url(cfg):
-            _line(True, f"ANTHROPIC_BASE_URL = {base}")
+            _line(True, f"ANTHROPIC_BASE_URL = {base} (이 상태에서는 Remote Control을 쓸 수 없음)")
+            need_proxy = True
+        elif cfg["source"] != "proxy":
+            _line(True, f"프록시를 거치지 않음 (ANTHROPIC_BASE_URL: {base or '없음'})")
         else:
             _line(None, f"ANTHROPIC_BASE_URL가 프록시가 아닙니다 ({base or '없음'}). 사용량이 기록되지 않습니다. 켜기: ug.py env on")
 
@@ -52,13 +81,15 @@ def run() -> int:
     if info:
         _line(True, f"프록시 실행 중 (pid {info.get('pid')}, {config.proxy_url(cfg)} -> {info.get('upstream')})")
         problems += 0 if _check_upstream(cfg) else 1
+    elif not need_proxy:
+        _line(None, "프록시: 꺼져 있음 (지금은 필요 없음)")
     else:
         _line(False, f"프록시가 꺼져 있습니다. 켜기: ug.py start  (기록: {paths.log_file('proxy')})")
         problems += 1
 
     # 자동 시작
     auto = paths.autostart_file()
-    if auto is not None:
+    if auto is not None and cfg["source"] == "proxy":
         _line(auto.exists() or None, f"자동 시작: {auto}" + ("" if auto.exists() else " (등록 안 됨)"))
 
     # 사용량 기록

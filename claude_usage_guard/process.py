@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import json
 import os
+import re
+import socket
 import subprocess
 import sys
 import time
@@ -11,6 +13,7 @@ import urllib.request
 from pathlib import Path
 
 from . import config, paths
+from .fsutil import code_fingerprint
 
 # 시스템 프록시 설정(회사망 등)이 127.0.0.1 요청을 가로채지 않도록 프록시 없이 접속합니다.
 _OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
@@ -18,7 +21,8 @@ _OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
 def _control(cfg: dict, action: str, method: str = "GET", timeout: float = 1.5) -> dict | None:
     url = f"{config.proxy_url(cfg)}/__usage_guard/{action}"
-    req = urllib.request.Request(url, method=method, data=b"" if method == "POST" else None)
+    req = urllib.request.Request(url, method=method, data=b"" if method == "POST" else None,
+                                 headers={"X-Usage-Guard": "1"})
     try:
         with _OPENER.open(req, timeout=timeout) as resp:
             return json.loads(resp.read().decode("utf-8"))
@@ -31,9 +35,33 @@ def health(cfg: dict, timeout: float = 1.5) -> dict | None:
     return data if data and data.get("ok") else None
 
 
+def stable_python() -> str:
+    """훅과 자동 시작에 적어 둘, 오래 유지되는 Python 경로.
+
+    - 가상환경(uv run의 임시 환경 포함)은 지워질 수 있으므로 그 바탕이 된 Python을 씁니다.
+    - uv는 cpython-3.13.4-... 처럼 패치 버전별 폴더를 쓰고, 최신 uv는 cpython-3.13-... 링크도 만듭니다.
+      링크가 있으면 링크를 써서 패치 업그레이드 뒤에도 경로가 유지되게 합니다.
+    """
+    exe = Path(sys.executable)
+    if sys.prefix != sys.base_prefix:
+        base = Path(getattr(sys, "_base_executable", None) or sys.executable)
+        exe = base if base.exists() else exe
+    for folder in exe.parents:
+        match = re.match(r"(cpython-\d+\.\d+)\.\d+(-.+)$", folder.name)
+        if match:
+            linked = folder.with_name(match.group(1) + match.group(2)) / exe.relative_to(folder)
+            return str(linked if linked.exists() else exe)
+    return str(exe)
+
+
+def user_command(args: str) -> str:
+    """사용자가 PowerShell에 그대로 붙여 넣을 수 있는 명령 (python이 PATH에 없어도 동작)."""
+    return f'& "{stable_python()}" "{paths.launcher_file()}" {args}'
+
+
 def pythonw_executable() -> str:
     """Windows에서는 콘솔 창이 뜨지 않는 pythonw.exe를 우선 사용합니다."""
-    exe = Path(sys.executable)
+    exe = Path(stable_python())
     if os.name == "nt":
         candidate = exe.with_name("pythonw.exe")
         if candidate.exists():
@@ -43,19 +71,33 @@ def pythonw_executable() -> str:
 
 def self_command(python: str | None = None) -> list[str]:
     """이 도구를 다시 실행하는 명령. 설치된 런처가 있으면 그것을 씁니다."""
-    python = python or sys.executable
+    python = python or stable_python()
     launcher = paths.launcher_file()
     if launcher.exists():
         return [python, str(launcher)]
     return [python, "-m", "claude_usage_guard"]
 
 
-def start_background(cfg: dict, wait_seconds: float = 6.0) -> tuple[bool, str]:
-    info = health(cfg)
-    if info:
-        return True, f"이미 실행 중입니다 (pid {info.get('pid')})."
+def _is_current(info: dict, cfg: dict) -> bool:
+    """실행 중인 프록시가 지금 코드와 설정 그대로인지."""
+    return (info.get("fingerprint") == code_fingerprint()
+            and info.get("upstream") == cfg["upstream"]
+            and info.get("upstream_timeout") == float(cfg.get("upstream_timeout_seconds", 600)))
 
-    cmd = self_command(pythonw_executable()) + ["run"]
+
+def _wait_port_free(cfg: dict, wait_seconds: float = 5.0) -> None:
+    deadline = time.time() + wait_seconds
+    while time.time() < deadline:
+        with socket.socket() as s:
+            try:
+                s.bind((cfg["host"], cfg["port"]))
+                return
+            except OSError:
+                time.sleep(0.1)
+
+
+def spawn(cmd: list[str]) -> None:
+    """이 프로세스가 끝나도 계속 도는 백그라운드 프로세스를 띄웁니다."""
     env = os.environ.copy()
     if cmd[1:3] == ["-m", "claude_usage_guard"]:
         pkg_parent = str(Path(__file__).resolve().parent.parent)
@@ -74,11 +116,27 @@ def start_background(cfg: dict, wait_seconds: float = 6.0) -> tuple[bool, str]:
     else:
         subprocess.Popen(cmd, start_new_session=True, **kwargs)
 
+
+def start_background(cfg: dict, wait_seconds: float = 6.0) -> tuple[bool, str]:
+    info = health(cfg)
+    restarted = False
+    if info:
+        if _is_current(info, cfg):
+            return True, f"이미 실행 중입니다 (pid {info.get('pid')})."
+        ok, text = stop(cfg)
+        if not ok:
+            return False, f"예전 프록시를 끄지 못했습니다: {text}"
+        _wait_port_free(cfg)
+        restarted = True
+
+    spawn(self_command(pythonw_executable()) + ["run"])
+
     deadline = time.time() + wait_seconds
     while time.time() < deadline:
         info = health(cfg, timeout=0.5)
         if info:
-            return True, f"시작했습니다 (pid {info.get('pid')}, {config.proxy_url(cfg)})."
+            verb = "새 코드와 설정으로 다시 시작했습니다" if restarted else "시작했습니다"
+            return True, f"{verb} (pid {info.get('pid')}, {config.proxy_url(cfg)})."
         time.sleep(0.2)
     return False, f"시작하지 못했습니다. 기록 파일을 확인하세요: {paths.log_file('proxy')}"
 

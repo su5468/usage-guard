@@ -1,9 +1,9 @@
 """claude-usage-guard 설치 스크립트.
 
 사용법 (압축을 푼 폴더에서):
-    python install.py              # 전체 설치 (권장 순서는 README 참고)
-    python install.py --no-env     # 프록시·훅·스킬만 설치하고 Claude Code 연결은 나중에
-    python install.py --help
+    uv run --no-project install.py                  # 설치 (python install.py도 됩니다)
+    uv run --no-project install.py --source proxy   # 항상 프록시로 사용량을 읽기
+    uv run --no-project install.py --help
 """
 
 import os

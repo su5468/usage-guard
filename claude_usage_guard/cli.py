@@ -1,13 +1,15 @@
 """명령줄 진입점.
 
   python ug.py install [--project DIR] [--no-env] [--no-autostart] [--no-start] [--port N]
+                       [--source auto|get_usage|proxy]
   python ug.py uninstall [--project DIR] [--purge]
   python ug.py start | stop | run
   python ug.py status [--json]
+  python ug.py refresh
   python ug.py doctor
   python ug.py pause [분] | resume
   python ug.py env on|off [--project DIR]
-  python ug.py hook session-start|pre-tool|post-tool   (Claude Code가 호출)
+  python ug.py hook session-start|user-prompt|pre-tool|post-tool   (Claude Code가 호출)
 """
 
 from __future__ import annotations
@@ -33,12 +35,13 @@ def _print_lines(lines) -> None:
 
 
 def cmd_install(a) -> int:
-    from . import installer
+    from . import installer, process
     project = Path(a.project).resolve() if a.project else None
     _print_lines(installer.install(project=project, set_env=not a.no_env, autostart=not a.no_autostart,
-                                   start=not a.no_start, port=a.port))
+                                   start=not a.no_start, port=a.port, source=a.source))
     print()
-    print("완료. 지금부터 새로 여는 Claude Code 세션에 적용됩니다. 확인: python ug.py doctor")
+    print("완료. 지금부터 새로 여는 Claude Code 세션에 적용됩니다. 확인 (PowerShell):")
+    print("  " + process.user_command("doctor"))
     return 0
 
 
@@ -57,8 +60,14 @@ def cmd_start(a) -> int:
 
 
 def cmd_stop(a) -> int:
-    from . import config, process
-    ok, text = process.stop(config.load())
+    from . import config, process, route
+    cfg = config.load()
+    # 프록시만 끄면 열려 있는 Claude Code가 API에 연결하지 못하므로 주소부터 되돌립니다.
+    if route.to_direct(cfg):
+        route.update_state(active="poll", reverted=False)
+        print("프록시를 거치지 않게 되돌렸습니다. 다시 거치려면: ug.py env on")
+        time.sleep(route.SETTLE_SECONDS)
+    ok, text = process.stop(cfg)
     print(text)
     return 0 if ok else 1
 
@@ -71,15 +80,37 @@ def cmd_run(a) -> int:
     return proxy.serve_forever(cfg)
 
 
-def cmd_status(a) -> int:
-    from . import config, paths, usage
+def cmd_refresh(a) -> int:
+    from . import config, route, usage
     cfg = config.load()
+    if a.if_due:
+        now = time.time()
+        if not route.poll_due(cfg, usage.evaluate(usage.read_snapshot(), cfg, now)["level"], now):
+            return 0
+    ok, text = route.refresh(cfg)
+    print(text)
+    return 0 if ok else 1
+
+
+def cmd_status(a) -> int:
+    from . import config, paths, route, usage
+    cfg, problems = config.load_checked()
+    for text in problems:
+        print(f"경고: {text}", file=sys.stderr)
     now = time.time()
     ev = usage.evaluate(usage.read_snapshot(), cfg, now)
+    if route.poll_due(cfg, ev["level"], now):
+        route.refresh(cfg)
+        now = time.time()
+        ev = usage.evaluate(usage.read_snapshot(), cfg, now)
     if a.json:
         print(json.dumps(ev, ensure_ascii=False))
         return 0
     from . import process
+    state = route.read_state()
+    print(f"방식: {cfg['source']}" + (" (조회 실패로 프록시 사용 중)" if state.get("active") == "proxy" else ""))
+    if state.get("failures"):
+        print(f"최근 조회 실패 {state['failures']}회: {state.get('last_error')}")
     info = process.health(cfg, timeout=1.0)
     if info:
         print(f"프록시: 실행 중 (pid {info.get('pid')}, {config.proxy_url(cfg)} -> {info.get('upstream')})")
@@ -100,7 +131,7 @@ def cmd_pause(a) -> int:
     from .fsutil import atomic_write_json
     until = time.time() + a.minutes * 60
     atomic_write_json(paths.pause_file(), {"until": until})
-    print(f"{a.minutes}분 동안 중단 단계에서도 도구 실행을 막지 않습니다. 다시 켜려면: python ug.py resume")
+    print(f"{a.minutes}분 동안 중단 단계에서도 도구 실행을 막지 않습니다. 다시 켜려면: ug resume")
     return 0
 
 
@@ -115,7 +146,13 @@ def cmd_resume(a) -> int:
 
 
 def cmd_env(a) -> int:
-    from . import installer
+    from . import config, installer, process
+    if a.state == "on":
+        ok, text = process.start_background(config.load_for_update())
+        print(f"프록시: {text}")
+        if not ok:
+            print("프록시가 켜지지 않아 설정을 바꾸지 않았습니다.")
+            return 1
     project = Path(a.project).resolve() if a.project else None
     _print_lines(installer.set_env(a.state == "on", project=project))
     return 0
@@ -141,6 +178,8 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--no-autostart", action="store_true", help="로그인 시 자동 시작 등록 안 함")
     s.add_argument("--no-start", action="store_true", help="설치 후 프록시를 켜지 않음")
     s.add_argument("--port", type=int, help="프록시 포트 (기본 8787)")
+    s.add_argument("--source", choices=["auto", "get_usage", "proxy"],
+                   help="사용량을 얻는 방법 (기본 auto: 조회, 실패하면 프록시)")
     s.set_defaults(func=cmd_install)
 
     s = sub.add_parser("uninstall", help="제거하고 원래 설정으로 되돌림")
@@ -158,6 +197,10 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--json", action="store_true", help="Claude가 읽기 좋은 JSON으로 출력")
     s.set_defaults(func=cmd_status)
 
+    s = sub.add_parser("refresh", help="사용량을 지금 조회")
+    s.add_argument("--if-due", action="store_true", help="조회할 때가 됐을 때만 (훅이 사용)")
+    s.set_defaults(func=cmd_refresh)
+
     sub.add_parser("doctor", help="설치 상태 점검").set_defaults(func=cmd_doctor)
 
     s = sub.add_parser("pause", help="중단 단계 차단을 잠시 해제")
@@ -171,7 +214,7 @@ def build_parser() -> argparse.ArgumentParser:
     s.set_defaults(func=cmd_env)
 
     s = sub.add_parser("hook", help="Claude Code 훅 (직접 실행할 일 없음)")
-    s.add_argument("event", choices=["session-start", "pre-tool", "post-tool"])
+    s.add_argument("event", choices=["session-start", "user-prompt", "pre-tool", "post-tool"])
     s.set_defaults(func=cmd_hook)
     return p
 

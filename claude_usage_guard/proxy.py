@@ -17,15 +17,18 @@ import os
 import socket
 import ssl
 import threading
+import sys
 import time
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import unquote, urlsplit
 
-from . import __version__, paths, usage
+from . import __version__, config, paths, usage
+from .fsutil import code_fingerprint
 from .logutil import get_logger
 
 CONTROL_PREFIX = "/__usage_guard"
+CONTROL_HEADER = "X-Usage-Guard"  # 웹페이지는 이 헤더를 마음대로 붙일 수 없습니다 (CORS 사전 확인에서 막힘).
 HOP_BY_HOP = {
     "connection", "keep-alive", "proxy-authenticate", "proxy-authorization",
     "te", "trailer", "trailers", "transfer-encoding", "upgrade", "expect",
@@ -54,6 +57,13 @@ class GuardServer(ThreadingHTTPServer):
         self.logger = logger
         self.snapshot_lock = threading.Lock()
         self.started_at = time.time()
+        self.fingerprint = code_fingerprint()
+
+    def handle_error(self, request, client_address) -> None:
+        """연결 끊김은 흔한 일이라 무시하고, 나머지는 종류만 기록합니다 (내용은 남기지 않음)."""
+        exc_type = sys.exc_info()[0]
+        if exc_type and not issubclass(exc_type, (ConnectionError, socket.timeout)):
+            self.logger.warning("요청 처리 중 오류: %s", exc_type.__name__)
 
     def _system_proxy(self) -> tuple[str, int, dict] | None:
         """HTTPS_PROXY 같은 시스템 프록시(회사망 등)를 쓰고 있으면 그 경유 정보를 돌려줍니다."""
@@ -85,14 +95,15 @@ class GuardServer(ThreadingHTTPServer):
         return http.client.HTTPConnection(self.up_host, self.up_port, timeout=self.up_timeout)
 
     def record_usage(self, headers) -> None:
-        snap = usage.extract(headers)
-        if snap is None:
-            return
-        with self.snapshot_lock:
-            try:
+        # 기록은 부가 기능입니다. 무엇이 잘못되든 응답 전달을 막으면 안 됩니다.
+        try:
+            snap = usage.extract(headers)
+            if snap is None:
+                return
+            with self.snapshot_lock:
                 usage.write_snapshot(usage.merge(usage.read_snapshot(), snap))
-            except OSError as exc:
-                self.logger.warning("usage.json 쓰기 실패: %s", exc)
+        except Exception as exc:
+            self.logger.warning("사용량 기록 실패: %r", exc)
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -122,13 +133,27 @@ class Handler(BaseHTTPRequestHandler):
         if self.command != "HEAD":
             self.wfile.write(body)
 
+    def _control_allowed(self) -> bool:
+        """웹페이지(CSRF, DNS 리바인딩)가 제어 주소를 부르는 것을 막습니다."""
+        try:
+            host = urlsplit("//" + (self.headers.get("Host") or "")).hostname
+        except ValueError:
+            return False
+        if host not in LOOPBACK or self.headers.get("Origin"):
+            return False
+        return self.command in ("GET", "HEAD") or self.headers.get(CONTROL_HEADER) is not None
+
     def _control(self) -> None:
         self._read_body()
+        if not self._control_allowed():
+            self._send_json(403, {"ok": False, "error": "forbidden"})
+            return
         action = self.path[len(CONTROL_PREFIX):].strip("/").split("?")[0]
         if action == "health":
             self._send_json(200, {
                 "ok": True, "pid": os.getpid(), "version": __version__,
                 "upstream": self.server.upstream, "uptime_seconds": int(time.time() - self.server.started_at),
+                "fingerprint": self.server.fingerprint, "upstream_timeout": self.server.up_timeout,
             })
         elif action == "shutdown" and self.command == "POST":
             self._send_json(200, {"ok": True, "stopping": True})
@@ -205,8 +230,9 @@ class Handler(BaseHTTPRequestHandler):
                 "%s %s -> %s (%.0fms)", self.command, self.path.split("?")[0], resp.status,
                 (time.monotonic() - started) * 1000,
             )
-        except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError, socket.timeout) as exc:
-            # 클라이언트가 중간에 끊었거나 (사용자가 취소 등) 업스트림이 멈춘 경우.
+        except (OSError, http.client.HTTPException) as exc:
+            # 클라이언트가 중간에 끊었거나 (사용자가 취소 등) 업스트림이 멈추거나 끊긴 경우.
+            # 연결을 닫아야 클라이언트가 나머지를 기다리지 않고 바로 실패를 압니다.
             self.close_connection = True
             srv.logger.info("%s %s -> 스트림 중단: %s", self.command, self.path.split("?")[0], type(exc).__name__)
         finally:
@@ -218,7 +244,8 @@ class Handler(BaseHTTPRequestHandler):
         upstream_chunked = "chunked" in (resp.getheader("Transfer-Encoding") or "").lower()
         use_length = length is not None and not upstream_chunked
 
-        self.send_response(resp.status, resp.reason)
+        # send_response()는 Server와 Date를 덧붙여 업스트림 것과 겹치므로 쓰지 않습니다.
+        self.send_response_only(resp.status, resp.reason)
         for key, value in resp_headers:
             low = key.lower()
             if low in HOP_BY_HOP or low == "content-length":
@@ -236,15 +263,19 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.flush()
 
+        received = 0
         while True:
             data = resp.read1(CHUNK)
             if not data:
                 break
+            received += len(data)
             if use_length:
                 self.wfile.write(data)
             else:
                 self.wfile.write(b"%x\r\n%s\r\n" % (len(data), data))
             self.wfile.flush()
+        if use_length and received < int(length):
+            raise http.client.IncompleteRead(b"", int(length) - received)
         if not use_length:
             self.wfile.write(b"0\r\n\r\n")
             self.wfile.flush()
@@ -266,6 +297,8 @@ def make_server(cfg: dict, port: int | None = None) -> GuardServer:
 def serve_forever(cfg: dict) -> int:
     """포그라운드 실행. pid 파일을 쓰고, 종료할 때 지웁니다."""
     logger = get_logger()
+    for problem in config.load_checked()[1]:
+        logger.warning("%s", problem)
     try:
         server = make_server(cfg)
     except OSError as exc:
