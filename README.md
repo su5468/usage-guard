@@ -3,6 +3,8 @@
 Claude Code가 자기 요금제 사용량(5시간·7일 한도)을 보고 알아서 작업 규모를 조절하게 해 주는 도구입니다.
 Windows, macOS, Linux(WSL 포함)에서 동작하고, Python 표준 라이브러리만 사용합니다.
 
+> 개인이 만든 비공식 도구입니다. Anthropic이 만들거나 보증하지 않습니다.
+
 ```
 평소 (기본)
   훅 ──몇 분마다──▶ Claude 실행 파일에 사용량만 조회 (get_usage, 사용량 소모 없음) ──▶ usage.json
@@ -226,3 +228,7 @@ uv run --no-project python -m unittest discover -s tests -v
 ```
 
 가짜 API 서버와 가짜 Claude로 조회, 프록시 전환·복귀, 스트리밍 전달, 토큰 미기록, 훅 판단, 설치·제거 복원을 확인합니다.
+
+## 라이선스
+
+[MIT](LICENSE)
