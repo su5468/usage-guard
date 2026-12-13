@@ -64,6 +64,38 @@ uv run --no-project "$env:USERPROFILE\.claude\usage-guard\ug.py" doctor
 가상환경 안에서 설치해도 가상환경이 아닌 원래 Python 경로를 적습니다.
 그 Python을 `uv python uninstall`로 지웠다면 `uv run --no-project install.py`를 다시 실행하세요. `ug doctor`가 알려 줍니다.
 
+## 사용하기
+
+설치한 뒤에는 따로 할 일이 없습니다. 이미 열려 있던 Claude Code 세션(VS Code 포함)은 다시 여세요.
+
+**자동으로 되는 것 (훅)**: 세션을 열면 Claude가 현재 사용량을 받고, 단계가 올라가면 지시를 받습니다. 중단 단계에서는 도구 실행이 막힙니다.
+
+**직접 확인하기 (스킬)**: Claude Code 채팅창에 이렇게 입력합니다.
+
+```
+/usage-guard
+/usage-guard 이 리팩터링을 지금 시작해도 될까?
+```
+
+"남은 사용량 알려줘"처럼 물어봐도 됩니다. 긴 작업을 계획할 때는 Claude가 스스로 스킬을 쓰기도 하지만, 매번 그런다는 보장은 없습니다.
+
+**작업이 막혔을 때**: 초기화 시각까지 기다리거나, 차단 안내문에 나온 `pause 30` 명령을 PowerShell에 붙여 넣으면 30분간 풀립니다.
+막혀 있는 동안에는 스킬의 확인 명령도 막히므로 터미널에서 `ug status`로 확인하세요 (`ug`는 [명령 모음](#명령-모음) 참고).
+
+### 업데이트와 제거
+
+새 버전을 받은 폴더에서 설치 명령을 다시 실행하면 업데이트됩니다. 설정은 유지됩니다.
+
+```powershell
+uv run --no-project install.py
+```
+
+제거하면 훅과 스킬이 지워지고 원래 설정으로 돌아갑니다. 기록까지 지우려면 끝에 `--purge`를 붙입니다.
+
+```powershell
+uv run --no-project "$env:USERPROFILE\.claude\usage-guard\ug.py" uninstall
+```
+
 ## 단계와 동작
 
 기본 기준 (사용률 %):
@@ -120,7 +152,7 @@ function ug { uv run --no-project "$env:USERPROFILE\.claude\usage-guard\ug.py" @
 - `hard_stop`: `false`면 stop 단계에서도 막지 않고 알림만 보냅니다.
 - `stop_allow_tools`: stop 단계에서도 허용할 도구 이름 (예: `["TodoWrite"]`).
 - 기준을 바꾼 뒤 `ug install --no-start`를 다시 실행하면 스킬에 적힌 숫자도 갱신됩니다. 설정은 유지되고 중복 등록되지 않습니다.
-- 포트를 바꾸려면 `uv run --no-project install.py --port 8899`처럼 다시 설치하세요 . 프록시를 쓰는 중이었다면 이미 열려 있던 Claude Code 세션은 다시 여세요.
+- 포트를 바꾸려면 `uv run --no-project install.py --port 8899`처럼 다시 설치하세요. 프록시를 쓰는 중이었다면 이미 열려 있던 Claude Code 세션은 다시 여세요.
 - `upstream` 등 프록시 설정을 바꾼 뒤 `ug start`를 실행하면 새 설정으로 다시 시작합니다.
 - 파일에 오타가 있으면 기본값으로 동작하고 `ug status`, `ug doctor`, 세션 시작 알림이 알려 줍니다. 고치기 전에는 `install`, `env`, `uninstall`이 실행되지 않습니다.
 
