@@ -9,6 +9,7 @@ import contextlib
 import http.client
 import io
 import json
+import logging
 import os
 import shutil
 import socket
@@ -224,6 +225,12 @@ class ProxyTests(unittest.TestCase):
         finally:
             guard.shutdown()
             guard.server_close()
+
+    def test_start_does_not_look_up_host_name(self):
+        with mock.patch.object(socket, "getfqdn", side_effect=AssertionError("macOS에서 몇 초씩 걸리는 조회입니다")):
+            guard = proxy.GuardServer(("127.0.0.1", 0), "http://127.0.0.1:1", 5, logging.getLogger("test"))
+        self.addCleanup(guard.server_close)
+        self.assertEqual(guard.server_port, guard.server_address[1])
 
     def test_refuses_non_loopback_bind(self):
         cfg = config.load()

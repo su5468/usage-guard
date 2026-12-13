@@ -15,6 +15,7 @@ import json
 import logging
 import os
 import socket
+import socketserver
 import ssl
 import threading
 import sys
@@ -60,6 +61,12 @@ class GuardServer(ThreadingHTTPServer):
         self.snapshot_lock = threading.Lock()
         self.started_at = time.time()
         self.fingerprint = code_fingerprint()
+
+    def server_bind(self) -> None:
+        # HTTPServer는 여기서 컴퓨터 이름을 조회하는데(getfqdn), macOS에서는 몇 초씩 걸려
+        # 프록시가 제때 켜지지 않습니다. 이 이름은 쓰지 않으므로 조회하지 않습니다.
+        socketserver.TCPServer.server_bind(self)
+        self.server_name, self.server_port = self.server_address[:2]
 
     def handle_error(self, request, client_address) -> None:
         """연결 끊김은 흔한 일이라 무시하고, 나머지는 종류만 기록합니다 (내용은 남기지 않음)."""
