@@ -20,6 +20,7 @@ from . import config, paths, route, usage
 from .fsutil import atomic_write_json, read_json
 
 STALE_SECONDS = 30 * 60
+REPEAT_SECONDS = 15 * 60  # 예상치가 기준선에서 오르내릴 때 같은 단계를 다시 알리지 않는 시간
 
 INSTRUCTIONS = {
     "warn": (
@@ -95,7 +96,7 @@ def session_start(data: dict, now: float) -> None:
     route.ensure_route(cfg)
     route.restore_proxy_if_wanted(cfg)
     cfg, ev = _current(now)
-    if route.poll_due(cfg, ev["level"], now):
+    if route.poll_due(cfg, ev["base_level"], now):
         route.refresh(cfg, timeout=min(6, cfg["poll"]["timeout_seconds"]))
         now = time.time()
         cfg, ev = _current(now)
@@ -114,7 +115,7 @@ def session_start(data: dict, now: float) -> None:
 
 
 def _refresh_if_due(cfg: dict, ev: dict, now: float) -> None:
-    if route.poll_due(cfg, ev["level"], now):
+    if route.poll_due(cfg, ev["base_level"], now):
         route.spawn_refresh()
 
 
@@ -152,18 +153,23 @@ def post_tool(data: dict, now: float) -> None:
     last = state.get("notified", "ok")
     notice = _new_notice(state)
     texts = [notice] if notice else []
+    # 단계마다 마지막으로 알린 시각. 사용률 자체가 내려갔으면(초기화) 지워서 다시 알릴 수 있게 합니다.
+    old_told = state.get("told") if isinstance(state.get("told"), dict) else {}
+    told = old_told if level == "unknown" else {
+        k: t for k, t in old_told.items() if usage.RANK.get(k, 9) <= usage.RANK[ev["base_level"]]}
     if level == "unknown":
         level = last
-    elif usage.RANK[level] > usage.RANK.get(last, 0):
+    elif usage.RANK[level] > usage.RANK.get(last, 0) and not 0 <= now - told.get(level, 0) < REPEAT_SECONDS:
+        told = {**told, level: now}
         texts.append(
             f"[usage-guard] 사용량 단계가 '{level}'({usage.LEVEL_LABEL[level]})로 올라갔습니다. "
             f"{_limit_text(ev)}\n지시: {INSTRUCTIONS[level]}"
         )
     if texts:
         _context("PostToolUse", "\n".join(texts))
-    if level != last or notice:
+    if level != last or notice or told != old_told:
         # 초기화로 단계가 내려가면 기록만 갱신해서, 다시 올라갈 때 또 알려 줍니다.
-        atomic_write_json(state_path, {**state, "notified": level, "updated_epoch": now})
+        atomic_write_json(state_path, {**state, "notified": level, "told": told, "updated_epoch": now})
 
 
 def pre_tool(data: dict, now: float) -> None:

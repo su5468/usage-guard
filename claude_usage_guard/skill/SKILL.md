@@ -17,12 +17,14 @@ description: Claude 요금제 사용량(5시간·7일 한도)을 확인하고 �
 결과 예시:
 
 ```json
-{"level": "ok", "windows": {"five_hour": {"used_percentage": 42.0, "resets_at": 1765944000, "level": "ok"},
- "seven_day": {"used_percentage": 31.0, "resets_at": 1766300000, "level": "ok"}}, "age_seconds": 120}
+{"level": "ok", "windows": {"five_hour": {"used_percentage": 42.0, "resets_at": 1765944000, "level": "ok", "projected_percentage": 70.0, "limit_at": null},
+ "seven_day": {"used_percentage": 31.0, "resets_at": 1766300000, "level": "ok", "projected_percentage": 55.0, "limit_at": null}}, "age_seconds": 120}
 ```
 
 - `used_percentage`: 해당 창의 사용률(%). `resets_at`: 초기화 시각(유닉스 초).
 - `level`: `ok`, `warn`, `wrapup`, `stop`, `unknown`(아직 데이터 없음) 중 하나.
+- `projected_percentage`: 지금 속도로 쓰면 초기화 때 몇 %가 될지 예상한 값. `limit_at`: 100%에 닿을 것으로 예상되는 시각(유닉스 초). 창 초반이라 믿기 어려우면 둘 다 `null`이다.
+- `base_level`: 사용률만 본 단계. 초기화까지 버틸 수 있으면 `level`이 이보다 낮다. 대응은 항상 `level`을 따른다.
 - `age_seconds`: 마지막 기록 후 지난 시간. 보통 5분(주의 단계부터 2분) 간격으로 갱신되고, 이 명령을 실행할 때 오래됐으면 새로 조회한다. 지금 당장의 값이 꼭 필요하면 `{{UG}} refresh`를 먼저 실행한다 (사용량을 쓰지 않는다).
 - 사람이 읽기 좋은 형태가 필요하면 `--json` 없이 실행한다.
 - PowerShell에서 실행할 때는 명령 앞에 `& `를 붙인다.
@@ -41,6 +43,8 @@ description: Claude 요금제 사용량(5시간·7일 한도)을 확인하고 �
 
 현재 기준: 5시간 창 주의 {{FH_WARN}}% · 마무리 {{FH_WRAPUP}}% · 중단 {{FH_STOP}}% / 7일 창 주의 {{SD_WARN}}% · 마무리 {{SD_WRAPUP}}% · 중단 {{SD_STOP}}%
 
+초기화 전에 한도가 바닥나지 않을 속도면 단계를 낮춘다(주의 → 정상, 마무리 → 주의, 중단 → 5시간 창은 주의, 7일 창은 마무리). 5시간 창은 초기화가 10분 이내로 남아도 중단·마무리를 주의로 낮춘다.
+
 | 단계 | 대응 |
 |---|---|
 | ok | 평소대로 진행한다. |
@@ -52,6 +56,7 @@ description: Claude 요금제 사용량(5시간·7일 한도)을 확인하고 �
 ## 작업 계획에 반영하기
 
 - 남은 양으로 작업 범위를 정한다. 예: 5시간 창이 70%를 넘었다면 리팩터링 전체 대신 가장 중요한 모듈 하나만 계획한다.
+- `limit_at`이 있으면 그 전에 끝낼 수 있는 크기로 작업을 나눈다. 단계가 낮춰진 상태에서 사용 속도를 크게 올리면(하위 에이전트 여러 개 등) 다시 올라갈 수 있다.
 - 초기화 시각이 가깝다면(예: 30분 이내) 큰 작업은 초기화 이후로 미루자고 제안할 수 있다.
 - 사용자에게 보고할 때는 사용률과 초기화 시각을 함께 말한다.
 

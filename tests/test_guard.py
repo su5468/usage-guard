@@ -365,7 +365,7 @@ class UsageTests(unittest.TestCase):
         cfg = config.load()
         now = time.time()
         snap = {"updated_epoch": now, "windows": {
-            "five_hour": {"used_percentage": 85.0, "resets_at": now + 600},
+            "five_hour": {"used_percentage": 85.0, "resets_at": now + 3 * 3600},
             "seven_day": {"used_percentage": 50.0, "resets_at": now + 86400},
         }}
         ev = usage.evaluate(snap, cfg, now)
@@ -387,6 +387,115 @@ class UsageTests(unittest.TestCase):
         self.assertEqual(usage.evaluate(None, config.load())["level"], "unknown")
 
 
+class PaceTests(unittest.TestCase):
+    """같은 사용률이라도 초기화까지 버틸 수 있으면 단계를 낮춥니다."""
+
+    NOW = 1_800_000_000.0
+
+    def _eval(self, pct, left, key="five_hour", cfg=None, points=None, **snap):
+        resets = self.NOW + left
+        data = {"updated_epoch": self.NOW, "windows": {key: {"used_percentage": pct, "resets_at": resets}}, **snap}
+        if points:
+            data["history"] = {key: {"resets_at": resets, "points": [[self.NOW - ago, v] for ago, v in points]}}
+        return usage.evaluate(data, {**config.DEFAULTS, **(cfg or {})}, self.NOW)
+
+    def test_documented_examples(self):
+        hour, day = 3600, 86400
+        for key, pct, left, level in (
+            ("five_hour", 95, 60, "warn"), ("five_hour", 95, hour, "stop"),
+            ("five_hour", 82, hour / 2, "warn"), ("five_hour", 82, 2 * hour, "wrapup"),
+            ("five_hour", 62, hour, "ok"), ("five_hour", 62, 3 * hour, "warn"),
+            ("seven_day", 91, 12 * hour, "warn"), ("seven_day", 91, 3 * day, "wrapup"),
+            ("seven_day", 98, 3 * hour, "wrapup"), ("seven_day", 98, 4 * hour, "stop"),
+            ("seven_day", 72, 1.5 * day, "ok"), ("seven_day", 72, 3 * day, "warn"),
+        ):
+            with self.subTest(key=key, pct=pct, left=left):
+                self.assertEqual(self._eval(pct, left, key)["level"], level)
+
+    def test_recent_burst_is_not_averaged_away(self):
+        self.assertEqual(self._eval(82, 1800)["level"], "warn")
+        burst = self._eval(82, 1800, points=[(1200, 60), (600, 70)])
+        self.assertEqual(burst["level"], "wrapup")
+        self.assertIsNotNone(burst["windows"]["five_hour"]["limit_at"])
+        self.assertEqual(self._eval(82, 1800, points=[(60, 60)])["level"], "warn", "너무 짧은 간격으로는 재지 않습니다")
+
+    def test_weekly_pace_includes_rest(self):
+        hour = 3600
+        # 방금 30분 동안 많이 썼어도, 그 속도가 며칠 내내 이어진다고 보지 않습니다.
+        working = [(1800, 90), (600, 90.5)]
+        self.assertEqual(self._eval(91, 12 * hour, "seven_day", points=working)["level"], "warn")
+        self.assertEqual(self._eval(91, 12 * hour, "seven_day", points=[(5 * hour, 80)])["level"], "warn")
+        # 하루 전체로 봐도 빠르면 낮추지 않습니다.
+        self.assertEqual(self._eval(91, 12 * hour, "seven_day", points=[(24 * hour, 70), *working])["level"], "wrapup")
+
+    def test_windows_are_judged_separately(self):
+        def both(five_left, seven_left):
+            return usage.evaluate({"updated_epoch": self.NOW, "windows": {
+                "five_hour": {"used_percentage": 95, "resets_at": self.NOW + five_left},
+                "seven_day": {"used_percentage": 91, "resets_at": self.NOW + seven_left}}}, config.DEFAULTS, self.NOW)
+        self.assertEqual(both(60, 3 * 86400)["level"], "wrapup", "7일 한도 단계가 더 높으면 그것을 따릅니다")
+        self.assertEqual(both(3600, 3600)["level"], "stop")
+        self.assertEqual(both(60, 3600)["level"], "warn")
+
+    def test_weekly_history_is_thinned(self):
+        snap, resets = None, self.NOW + 5 * 86400
+        for minute in range(0, 48 * 60, 2):
+            snap = usage.merge(snap, {"updated_epoch": self.NOW + minute * 60, "windows": {
+                "seven_day": {"used_percentage": minute / 60, "resets_at": resets}}})
+        points = snap["history"]["seven_day"]["points"]
+        self.assertTrue(40 <= len(points) <= 49, len(points))
+        self.assertGreater(points[-1][0] - points[0][0], 22 * 3600)
+
+    def test_grace_before_reset(self):
+        burst = [(600, 80)]
+        self.assertEqual(self._eval(97, 599, points=burst)["windows"]["five_hour"]["relaxed_by"], "reset_soon")
+        self.assertEqual(self._eval(97, 601, points=burst)["level"], "stop")
+        self.assertEqual(self._eval(100, 300)["level"], "stop", "100%부터는 추가 요금이 나갈 수 있습니다")
+        self.assertEqual(self._eval(99.9, 300, "seven_day", points=[(8 * 3600, 50)])["level"], "stop", "7일 창에는 없습니다")
+
+    def test_never_raises_level_and_hides_early_guess(self):
+        early = self._eval(20, 4.6 * 3600)
+        self.assertEqual(early["level"], "ok")
+        self.assertIsNone(early["windows"]["five_hour"]["projected_percentage"])
+        later = self._eval(50, 3 * 3600)
+        self.assertEqual(later["level"], "ok")
+        self.assertIn("뒤 한도 도달", usage.summary_lines(later, self.NOW)[0])
+
+    def test_unknown_reset_or_rejected_is_not_relaxed(self):
+        snap = {"updated_epoch": self.NOW, "windows": {"five_hour": {"used_percentage": 95, "resets_at": None}}}
+        self.assertEqual(usage.evaluate(snap, config.DEFAULTS, self.NOW)["level"], "stop")
+        self.assertEqual(self._eval(95, 60, status="rejected", representative_claim="five_hour")["level"], "stop")
+        self.assertEqual(self._eval(95, 10 * 3600)["level"], "stop", "창 길이보다 먼 초기화 시각은 믿지 않습니다")
+
+    def test_can_be_turned_off(self):
+        ev = self._eval(95, 60, cfg={"pace_aware": False})
+        self.assertEqual(ev["level"], "stop")
+        self.assertIsNone(ev["windows"]["five_hour"]["projected_percentage"])
+
+    def test_base_level_keeps_polling_fast(self):
+        ev = self._eval(62, 3600)
+        self.assertEqual((ev["level"], ev["base_level"]), ("ok", "warn"))
+
+    def test_history(self):
+        snap, resets = None, self.NOW + 7200
+        for minute in range(0, 61):
+            for second in (0, 20):  # 프록시처럼 자주 기록해도 솎아 냅니다
+                snap = usage.merge(snap, {"updated_epoch": self.NOW + minute * 60 + second, "windows": {
+                    "five_hour": {"used_percentage": 10 + minute, "resets_at": resets + second % 2}}})
+        points = snap["history"]["five_hour"]["points"]
+        self.assertLessEqual(len(points), 32)
+        self.assertLessEqual(points[-1][0] - points[0][0], 1800)
+        snap = usage.merge(snap, {"updated_epoch": resets + 5, "windows": {
+            "five_hour": {"used_percentage": 1, "resets_at": resets + 18000}}})
+        self.assertEqual(len(snap["history"]["five_hour"]["points"]), 1, "초기화되면 새로 시작합니다")
+
+    def test_damaged_history_is_ignored(self):
+        for bad in ("x", {"five_hour": 3}, {"five_hour": {"points": [1, ["a", None], [1]]}}):
+            self.assertEqual(self._eval(95, 60, history=bad)["level"], "warn")
+            new = {"updated_epoch": self.NOW, "windows": {"five_hour": {"used_percentage": 1, "resets_at": self.NOW + 9}}}
+            usage.merge({"windows": {}, "history": bad}, new)
+
+
 def run_hook(event: str, payload: dict, **extra_env) -> dict | None:
     env = {**os.environ, **extra_env}
     env["PYTHONPATH"] = str(ROOT)
@@ -400,10 +509,10 @@ def run_hook(event: str, payload: dict, **extra_env) -> dict | None:
 
 
 class HookTests(unittest.TestCase):
-    def _write(self, pct5, pct7=10.0):
+    def _write(self, pct5, pct7=10.0, left=3 * 3600):
         now = time.time()
         usage.write_snapshot({"updated_epoch": now, "status": "allowed", "windows": {
-            "five_hour": {"used_percentage": pct5, "resets_at": now + 3600},
+            "five_hour": {"used_percentage": pct5, "resets_at": now + left},
             "seven_day": {"used_percentage": pct7, "resets_at": now + 86400},
         }})
         route.update_state(last_attempt=now, failures=0, active="poll", notice=None)  # 조회가 끼어들지 않게
@@ -430,6 +539,24 @@ class HookTests(unittest.TestCase):
         self.assertIsNone(run_hook("post-tool", sid))
         self._write(65)
         self.assertIsNotNone(run_hook("post-tool", sid), "초기화 뒤 다시 올라가면 또 알립니다")
+
+    def test_flapping_level_is_told_once(self):
+        sid = {"session_id": "s-flap", "tool_name": "Bash"}
+        self._write(85)
+        self.assertIsNotNone(run_hook("post-tool", sid))
+        self._write(85, left=1800)  # 예상치가 100% 아래로 내려가 주의로 낮아짐
+        self.assertIsNone(run_hook("post-tool", sid))
+        self._write(86)
+        self.assertIsNone(run_hook("post-tool", sid), "사용률은 그대로인데 예상치만 오르내리면 다시 알리지 않습니다")
+
+    def test_pre_tool_depends_on_time_left(self):
+        payload = {"session_id": "s-left", "tool_name": "Bash"}
+        self._write(95, left=3600)
+        out = run_hook("pre-tool", payload)["hookSpecificOutput"]
+        self.assertEqual(out["permissionDecision"], "deny")
+        self.assertIn("뒤 한도 도달", out["permissionDecisionReason"])
+        self._write(95, left=60)
+        self.assertIsNone(run_hook("pre-tool", payload))
 
     def test_pre_tool_blocks_at_stop_and_pause_releases(self):
         self._write(97)
@@ -569,7 +696,7 @@ class InstallTests(unittest.TestCase):
         installer.install(autostart=False, start=False)
         now = time.time()
         usage.write_snapshot({"updated_epoch": now, "windows": {
-            "five_hour": {"used_percentage": 99.0, "resets_at": now + 600}}})
+            "five_hour": {"used_percentage": 99.0, "resets_at": now + 3 * 3600}}})
         self.addCleanup(lambda: paths.usage_file().unlink(missing_ok=True))
         out = subprocess.run([sys.executable, str(paths.launcher_file()), "hook", "pre-tool"],
                              input=b'{"tool_name": "Bash"}', capture_output=True, timeout=20)

@@ -34,6 +34,8 @@ DEFAULTS: dict[str, Any] = {
         "five_hour": {"warn": 60, "wrapup": 80, "stop": 95},
         "seven_day": {"warn": 70, "wrapup": 90, "stop": 98},
     },
+    # 초기화까지 버틸 수 있으면 단계를 낮출지. false면 사용률만 봅니다.
+    "pace_aware": True,
     # stop 단계에서 도구 실행을 실제로 막을지 여부.
     "hard_stop": True,
     # stop 단계에서도 허용할 도구 이름 목록 (예: ["TodoWrite"]).
@@ -85,6 +87,9 @@ def load_checked() -> tuple[dict, list[str]]:
     if cfg["source"] not in SOURCES:
         problems.append(f"source 값은 {', '.join(SOURCES)} 중 하나여야 합니다. auto로 봅니다: {cfg['source']!r}")
         cfg["source"] = "auto"
+    if not isinstance(cfg["pace_aware"], bool):
+        problems.append(f"pace_aware 값은 true나 false여야 합니다. 기본값을 씁니다: {cfg['pace_aware']!r}")
+        cfg["pace_aware"] = DEFAULTS["pace_aware"]
     if not isinstance(cfg["poll"], dict):
         problems.append("poll 형식이 올바르지 않아 기본값을 씁니다.")
         cfg["poll"] = dict(DEFAULTS["poll"])

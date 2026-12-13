@@ -98,7 +98,7 @@ def cmd_refresh(a) -> int:
     cfg = config.load()
     if a.if_due:
         now = time.time()
-        if not route.poll_due(cfg, usage.evaluate(usage.read_snapshot(), cfg, now)["level"], now):
+        if not route.poll_due(cfg, usage.evaluate(usage.read_snapshot(), cfg, now)["base_level"], now):
             return 0
     ok, text = route.refresh(cfg)
     print(text)
@@ -112,7 +112,7 @@ def cmd_status(a) -> int:
         print(f"경고: {text}", file=sys.stderr)
     now = time.time()
     ev = usage.evaluate(usage.read_snapshot(), cfg, now)
-    if route.poll_due(cfg, ev["level"], now):
+    if route.poll_due(cfg, ev["base_level"], now):
         route.refresh(cfg)
         now = time.time()
         ev = usage.evaluate(usage.read_snapshot(), cfg, now)
